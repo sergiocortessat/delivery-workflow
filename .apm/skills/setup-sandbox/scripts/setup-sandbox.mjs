@@ -42,7 +42,7 @@ export const TOOLS = {
 };
 
 export const CURSOR_NOTE =
-  "En nuestras pruebas, los comandos dentro del sandbox de Cursor se ejecutaron sin preguntar. El proyecto no lo puede cambiar: el modo de aprobación y la allowlist están en Settings > Agents > Approvals & Execution de cada persona.";
+  "En pruebas anteriores, los comandos dentro del sandbox de Cursor se ejecutaron sin preguntar. El proyecto no lo puede cambiar: el modo de aprobación y la allowlist están en Settings > Agents > Approvals & Execution de cada persona.";
 export const PUSH_NOTE = "git push por HTTPS dentro del sandbox no está verificado con tus credenciales: compruébalo con tu primer push.";
 
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -606,8 +606,10 @@ export function verifyChecks({ root, home, env = process.env, exec = defaultExec
 
   const notes = [];
   const byId = Object.fromEntries(checks.map((c) => [c.id, c]));
-  if (byId.tmp?.result === "funciona" && byId.cursor?.result === "funciona") {
-    notes.push("touch en /tmp y en ~/.cursor funcionó: verify no corrió dentro del sandbox, o el sandbox no está activo. Los ficheros de prueba se han borrado.");
+  // Basta un touch que funciona donde no debía: el sandbox no está actuando.
+  const escaped = ["tmp", "cursor"].filter((id) => byId[id]?.result === "funciona").map((id) => byId[id].command);
+  if (escaped.length) {
+    notes.push(`${escaped.join(" y ")} funcionó donde no debía: verify no corrió dentro del sandbox, o el sandbox no está activo. Los ficheros de prueba se han borrado.`);
   }
   const unchecked = checks.filter((c) => c.result === "no comprobable").map((c) => c.command);
   if (unchecked.length) notes.push(`Sin comprobar desde el sandbox: ${unchecked.join("; ")}.`);

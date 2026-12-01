@@ -299,6 +299,15 @@ test("verify clasifica los resultados", () => {
   assert.equal(lb.cursor.ok, false);
   assert.deepEqual(readdirSync(join(home, ".cursor")), [], "el fichero de prueba no se queda en ~/.cursor");
   assert.ok(loose.notes.some((n) => n.includes("no corrió dentro del sandbox")));
+
+  // Basta con un touch fuera de sitio: /tmp escribible y sin ~/.cursor también avisa.
+  const noCursor = project();
+  const onlyTmp = (cmd, args) => (cmd === "touch" && args[0].startsWith("/tmp/") ? { status: 0, stdout: "", stderr: "" } : sandboxed(cmd, args));
+  const half = verifyChecks({ root: noCursor, home: homeOf(noCursor), env: { TMPDIR: "/fake-tmpdir" }, exec: onlyTmp, skipTests: true });
+  const hb = Object.fromEntries(half.checks.map((c) => [c.id, c]));
+  assert.equal(hb.tmp.ok, false);
+  assert.equal(hb.cursor.ok, null, "sin ~/.cursor la prueba no es comprobable");
+  assert.ok(half.notes.some((n) => n.includes("no corrió dentro del sandbox")), "un solo touch fuera de sitio basta para avisar");
   assert.equal(lb.tests.result, "no comprobable");
 
   // Sin ~/.cursor ni ~/.ssh ni TMPDIR, y origin SSH: no comprobable y fallo esperado.
