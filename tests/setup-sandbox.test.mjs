@@ -461,3 +461,41 @@ test("applyCommand lleva todas las opciones que se pasan a detect", () => {
   const d = JSON.parse(run(["detect", "--gitignore", "--origin-https", "--watchman", "doc", "--target", "claude", "--root", root, "--home", homeOf(root)], env));
   assert.match(d.applyCommand, / apply --overwrite --gitignore --origin-https --watchman doc --target claude$/);
 });
+
+// --- Lo que enseña detect es lo que escribe apply ---
+
+test("el socket de watchman de detect viaja en applyCommand y apply no lo recalcula", () => {
+  const root = project();
+  const bin = join(root, "_bin");
+  write(bin, "watchman", "");
+  const shown = { PATH: bin, WATCHMAN_SOCK: "/run/visto/sock" };
+  const d = JSON.parse(run(["detect", "--watchman", "socket", "--root", root, "--home", homeOf(root)], shown));
+  assert.match(d.applyCommand, / --watchman socket --socket "\/run\/visto\/sock"$/);
+  assert.ok(d.files[0].diff.includes("/run/visto/sock"), "el diff enseña el socket");
+  // En la terminal el entorno es otro: apply usa la ruta del comando, no la que detectaría ahora.
+  const other = { PATH: bin, WATCHMAN_SOCK: "/run/otro/sock" };
+  const a = JSON.parse(run(["apply", "--watchman", "socket", "--socket", "/run/visto/sock", "--root", root, "--home", homeOf(root)], other));
+  assert.equal(a.socket, "/run/visto/sock", "apply dice qué socket escribió");
+  assert.deepEqual(json(root, ".claude/settings.local.json").sandbox.network.allowUnixSockets, ["/run/visto/sock"]);
+  assert.throws(() => run(["apply", "--socket", "/run/x", "--root", root, "--home", homeOf(root)], other), (e) => e.code === 2, "--socket sin --watchman socket");
+  assert.throws(() => run(["apply", "--watchman", "socket", "--socket", "relativa/sock", "--root", root, "--home", homeOf(root)], other), (e) => e.code === 2);
+});
+
+test("el fichero local avisa de lo mismo que el global", () => {
+  const root = project();
+  write(root, ".claude/settings.local.json", JSON.stringify({
+    permissions: { defaultMode: "bypassPermissions" },
+    sandbox: { network: { allowAllUnixSockets: true }, filesystem: { allowWrite: ["~/x"], allowRead: ["~/y"] } },
+  }));
+  const notes = exec(root, ["detect"]).files[0].notes.join("\n");
+  for (const key of ["defaultMode", "allowAllUnixSockets", "filesystem.allowWrite", "filesystem.allowRead"]) assert.ok(notes.includes(key), key);
+});
+
+test("los dos globales se leen aunque el proyecto tenga una sola herramienta", () => {
+  const root = project({ tools: ["claude"] });
+  write(homeOf(root), ".cursor/sandbox.json", JSON.stringify({ networkPolicy: { default: "allow" } }));
+  const d = exec(root, ["detect"]);
+  assert.deepEqual(d.files.map((f) => f.tool), ["claude"]);
+  assert.deepEqual(d.globals.map((g) => g.tool), ["claude", "cursor"]);
+  assert.deepEqual(d.globals[1].conflicts.map((c) => c.key), ["networkPolicy.default"]);
+});

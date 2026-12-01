@@ -123,6 +123,13 @@ export function mergeClaude(existing, wanted) {
   if (broad.length) notes.push(`El fichero ya tenía reglas amplias en permissions.allow: ${broad.join(", ")}. La skill no las quita: decide si las conservas.`);
   const excluded = data.sandbox?.excludedCommands ?? [];
   if (excluded.length) notes.push(`sandbox.excludedCommands ya tenía ${excluded.join(", ")}. Esos comandos se ejecutan fuera del sandbox completo; la skill no los quita.`);
+  // Lo mismo que se avisa en el global (claudeConflicts), si ya estaba en el fichero local.
+  if (data.permissions?.defaultMode === "bypassPermissions") notes.push("permissions.defaultMode ya era bypassPermissions: salta todas las aprobaciones. La skill no lo cambia.");
+  if (data.sandbox?.network?.allowAllUnixSockets === true) notes.push("sandbox.network.allowAllUnixSockets ya era true: abre todos los sockets Unix. La skill no lo cambia.");
+  for (const key of ["allowWrite", "allowRead"]) {
+    const paths = data.sandbox?.filesystem?.[key];
+    if (Array.isArray(paths) && paths.length) notes.push(`sandbox.filesystem.${key} ya tenía ${paths.join(", ")}: esas rutas quedan abiertas. La skill no las quita.`);
+  }
   return { data, notes };
 }
 
@@ -182,6 +189,9 @@ export function cursorConflicts(g) {
   if (Array.isArray(g.additionalReadPaths) && g.additionalReadPaths.length) add("additionalReadPaths", g.additionalReadPaths, "Rutas de lectura extra. Revisa que no incluyan ~/.ssh, ~/.aws, ~/.gnupg ni ficheros .env.");
   return out;
 }
+
+// Se leen los dos globales siempre, aunque el proyecto solo tenga una herramienta (RF-07).
+export const allGlobals = (home) => Object.keys(TOOLS).map((tool) => globalReport(home, tool));
 
 export function globalReport(home, tool) {
   const t = TOOLS[tool];
@@ -468,7 +478,12 @@ export function toolsPresent(root) {
 
 function configOptions(opts, watchman) {
   let socket = null;
-  if (opts.watchman === "socket") {
+  if (opts.socket && opts.watchman !== "socket") throw new SetupSandboxError("--socket solo vale con --watchman socket.", 2);
+  if (opts.watchman === "socket" && opts.socket) {
+    // La ruta que enseñó detect: apply no la vuelve a calcular, para escribir lo mismo que el diff.
+    if (!isAbsolute(opts.socket)) throw new SetupSandboxError(`--socket necesita una ruta absoluta: «${opts.socket}».`, 2);
+    socket = opts.socket;
+  } else if (opts.watchman === "socket") {
     if (!watchman.socket) throw new SetupSandboxError(`No se detectó el socket de watchman${watchman.reason ? ` (${watchman.reason})` : ""}. Usa --watchman doc.`, 3);
     socket = watchman.socket;
   }
@@ -478,7 +493,7 @@ function configOptions(opts, watchman) {
 const SCRIPT = fileURLToPath(import.meta.url);
 
 // El comando que la persona lanza en su terminal: apply no se ejecuta dentro de una sesión de Claude Code con sandbox.
-export function applyCommand(root, opts, files) {
+export function applyCommand(root, opts, files, socket = null) {
   const rel = relative(root, SCRIPT);
   const script = rel.startsWith("..") || isAbsolute(rel) ? SCRIPT : rel;
   const args = ["node", JSON.stringify(script), "apply"];
@@ -486,6 +501,7 @@ export function applyCommand(root, opts, files) {
   if (opts.gitignore) args.push("--gitignore");
   if (opts.originHttps) args.push("--origin-https");
   if (opts.watchman) args.push("--watchman", opts.watchman);
+  if (opts.watchman === "socket" && socket) args.push("--socket", JSON.stringify(socket));
   if (opts.target) args.push("--target", opts.target);
   return args.join(" ");
 }
@@ -501,10 +517,10 @@ export function detectReport({ root, home, tools, opts, env = process.env, watch
   return {
     root,
     files,
-    applyCommand: applyCommand(root, opts, files),
+    applyCommand: applyCommand(root, opts, files, config.socket),
     gitignore,
     origin: originState(root),
-    globals: tools.map((tool) => globalReport(home, tool)),
+    globals: allGlobals(home),
     watchman,
     tests: { ...tests, docCommand: docCommand(tests.jestConfig) },
     notes,
@@ -546,7 +562,7 @@ export function applyAll({ root, home, tools, opts, env = process.env, watchman 
   if (tools.includes("claude")) notes.push("Abre una sesión nueva de Claude Code para que cargue la config.");
   if (opts.watchman === "doc") notes.push(`Para los tests dentro del sandbox: ${docCommand(tests.jestConfig)}.`);
   notes.push(PUSH_NOTE);
-  return { files, gitignore, origin: originResult, globals: tools.map((tool) => globalReport(home, tool)), notes };
+  return { files, gitignore, origin: originResult, socket: config.socket, globals: allGlobals(home), notes };
 }
 
 // --- verify ---
@@ -640,12 +656,12 @@ export const USAGE = [
   "  detect    Qué escribiría apply (diff por fichero), .gitignore, origin, globales, watchman y tests (JSON). No escribe nada.",
   "  apply     Escribe .claude/settings.local.json y .cursor/sandbox.json en el proyecto. Se lanza en la terminal, fuera de una sesión de Claude Code con sandbox.",
   "  verify    Ejecuta las pruebas del sandbox y dice, por prueba, si da lo esperado.",
-  "Opciones: --overwrite  --gitignore  --origin-https  --watchman socket|doc",
+  "Opciones: --overwrite  --gitignore  --origin-https  --watchman socket|doc  --socket RUTA (con --watchman socket)",
   "          --target claude|cursor  --skip-tests (verify)  --root RUTA  --home RUTA",
 ].join("\n");
 
 export function parseArgs(argv) {
-  const opts = { command: argv[0], overwrite: false, gitignore: false, originHttps: false, watchman: null, target: null, skipTests: false, root: null, home: null };
+  const opts = { command: argv[0], overwrite: false, gitignore: false, originHttps: false, watchman: null, socket: null, target: null, skipTests: false, root: null, home: null };
   const value = (i, flag) => {
     if (i >= argv.length || argv[i].startsWith("--")) throw new SetupSandboxError(`${flag} necesita un valor.\n${USAGE}`, 2);
     return argv[i];
@@ -660,7 +676,8 @@ export function parseArgs(argv) {
       const v = value(++i, a);
       if (v !== "socket" && v !== "doc") throw new SetupSandboxError("--watchman vale socket o doc.", 2);
       opts.watchman = v;
-    } else if (a === "--target") {
+    } else if (a === "--socket") opts.socket = value(++i, a);
+    else if (a === "--target") {
       const v = value(++i, a);
       if (!TOOLS[v]) throw new SetupSandboxError(`Herramienta desconocida: «${v}». Vale claude o cursor.`, 2);
       opts.target = v;
