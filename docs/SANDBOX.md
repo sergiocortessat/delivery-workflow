@@ -94,10 +94,11 @@ Ejecuta estas pruebas dentro del sandbox y dice, para cada una, el resultado esp
 | `curl -sI https://api.github.com` | 200 |
 | `curl -sI https://example.com` | falla |
 | `git ls-remote origin` | funciona con `origin` HTTPS; con SSH, falla |
-| `gh api user --jq .login` | depende de dónde guarde `gh` su sesión: si el sandbox no le deja leerla, falla con «gh no autenticado dentro del sandbox» |
 | `pnpm test --no-watchman` | funciona, si el proyecto tiene tests con pnpm |
 
 Lo que no se puede comprobar (no existe `~/.ssh`, falta `curl`, no hay tests) sale como «no comprobable», con el motivo. Si un `touch` funciona donde no debía, el fichero se borra en el acto y el reporte dice que `verify` no corrió dentro del sandbox.
+
+**Después de `verify`, el token del `.env`.** `verify` no comprueba ningún token. En la misma sesión y desde la raíz del proyecto, lanza `bash .claude/skills/check-status/scripts/check-status.sh` (en Cursor, `.agents/skills/check-status/scripts/check-status.sh`) y copia sus líneas «Token de GitHub» y «GitHub CLI» tal como salen, en la issue y junto al resultado de `verify`. Sigue lo que diga la línea `GitHub CLI`: solo «rechaza el token del .env» pide cambiar el token; «la red está bloqueada» y «no se pudo comprobar la cuenta» no lo piden.
 
 ## Pendiente de comprobar
 
