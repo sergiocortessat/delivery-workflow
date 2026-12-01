@@ -1,17 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync as renameSyncReal, rmSync as rmSyncReal, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ALLOW_RULES,
+  ASK_RULES,
   DOMAINS,
   CURSOR_NOTE,
   SetupSandboxError,
   appendGitignore,
+  applyAll,
   assertInside,
-  checkExclude,
   claudeConflicts,
   claudeLevel,
   cursorConflicts,
@@ -65,8 +66,11 @@ test("el nivel 1 trae el sandbox activo, los tres dominios y solo lecturas concr
   assert.equal(c.sandbox.autoAllowBashIfSandboxed, false);
   assert.equal(c.sandbox.allowUnsandboxedCommands, false);
   assert.deepEqual(c.sandbox.network.allowedDomains, ["github.com", "api.github.com", "registry.npmjs.org"]);
-  assert.ok(!("excludedCommands" in c.sandbox));
+  assert.ok(!("excludedCommands" in c.sandbox), "ningún comando sale del sandbox");
   assert.deepEqual(c.permissions.allow, ALLOW_RULES);
+  assert.deepEqual(c.permissions.ask, ["Bash(git push *)", "Bash(git reset*)", "Bash(git clean*)", "Bash(git config*)", "Bash(git remote*)", "Bash(git -C *)"]);
+  assert.deepEqual(ASK_RULES, c.permissions.ask);
+  assert.ok(!ASK_RULES.some((r) => /\b(gh|pnpm)\b/.test(r)), "ask no lleva reglas de gh ni de pnpm");
   assert.ok(ALLOW_RULES.includes("Bash(git branch --show-current *)") && ALLOW_RULES.includes("Bash(git branch --list *)"));
   assert.deepEqual(ALLOW_RULES.filter(isBroadRule), [], "ninguna regla amplia");
   assert.ok(!ALLOW_RULES.some((r) => /\.env|\.ssh|\.aws|\.gnupg|\.config/.test(r)));
@@ -75,14 +79,6 @@ test("el nivel 1 trae el sandbox activo, los tres dominios y solo lecturas concr
 test("isBroadRule distingue reglas amplias de concretas", () => {
   for (const r of ["Bash", "Bash(*)", "Bash(git *)", "Bash(gh:*)", "Bash(pnpm*)", "Bash(git * status)"]) assert.equal(isBroadRule(r), true, r);
   for (const r of ["Bash(git status *)", "Bash(gh pr view *)", "Read(./src/**)"]) assert.equal(isBroadRule(r), false, r);
-});
-
-test("checkExclude acepta comandos concretos y rechaza los amplios", () => {
-  assert.equal(checkExclude("pnpm -C web *"), "pnpm -C web *");
-  assert.equal(checkExclude("pnpm test"), "pnpm test");
-  for (const p of ["*", "pnpm *", "git", "cd web && pnpm test", "pnpm -C web * ; rm -rf x", ""]) {
-    assert.throws(() => checkExclude(p), SetupSandboxError, p);
-  }
 });
 
 test("mergeInto suma listas sin repetir, conserva claves y fija valores", () => {
@@ -101,13 +97,11 @@ test("mergeCursor fija deny y quita insecure_none", () => {
   assert.equal(notes.length, 1);
 });
 
-test("parseArgs lee el nivel, los exclude y rechaza lo desconocido", () => {
-  const o = parseArgs(["apply", "--level", "2", "--exclude", "pnpm -C a *", "--exclude", "pnpm -C b *", "--overwrite", "--gitignore", "--watchman", "doc"]);
-  assert.equal(o.level, 2);
-  assert.deepEqual(o.excludes, ["pnpm -C a *", "pnpm -C b *"]);
+test("parseArgs lee las opciones y rechaza lo desconocido, también --level y --exclude", () => {
+  const o = parseArgs(["apply", "--overwrite", "--gitignore", "--watchman", "doc"]);
   assert.equal(o.overwrite && o.gitignore, true);
   assert.equal(o.watchman, "doc");
-  assert.throws(() => parseArgs(["apply", "--level", "3"]), SetupSandboxError);
+  for (const gone of [["--level", "1"], ["--exclude", "x y *"]]) assert.throws(() => parseArgs(["apply", ...gone]), SetupSandboxError);
   assert.throws(() => parseArgs(["apply", "--watchman", "todo"]), SetupSandboxError);
   assert.throws(() => parseArgs(["apply", "--nope"]), SetupSandboxError);
   assert.throws(() => run(["otra"], env), (e) => e.code === 2);
@@ -120,13 +114,16 @@ test("detect y apply en un proyecto limpio", () => {
   assert.ok(d.files.every((f) => f.diff.includes("+++ b/")));
   assert.ok(!existsSync(join(root, ".claude/settings.local.json")), "detect no escribe");
   assert.ok(d.files[1].notes.includes(CURSOR_NOTE));
+  assert.match(d.applyCommand, /^node ".*setup-sandbox\.mjs" apply$/, "detect da el comando de apply para la terminal");
   exec(root, ["apply"]);
   assert.deepEqual(json(root, ".claude/settings.local.json"), claudeLevel());
   assert.deepEqual(json(root, ".cursor/sandbox.json"), { networkPolicy: { default: "deny", allow: DOMAINS } });
   assert.ok(!existsSync(join(root, ".claude/settings.json")), "no escribe el fichero compartido");
   for (const text of [read(root, ".claude/settings.local.json"), read(root, ".cursor/sandbox.json")]) {
     assert.ok(!text.includes("insecure_none") && !text.includes('"allow": "') && !text.includes("Bash(*)"));
+    assert.ok(!text.includes("excludedCommands"), "ningún fichero generado saca comandos del sandbox");
   }
+  assert.deepEqual(json(root, ".claude/settings.local.json").permissions.ask, ASK_RULES);
 });
 
 test("apply dos veces da igual", () => {
@@ -160,19 +157,6 @@ test("un fichero del proyecto con JSON inválido no se toca", () => {
   write(root, ".cursor/sandbox.json", "{");
   fails(root, ["apply", "--overwrite"], 3);
   assert.equal(read(root, ".cursor/sandbox.json"), "{");
-});
-
-test("nivel 2 y patrones amplios", () => {
-  const root = project();
-  exec(root, ["apply", "--level", "2", "--exclude", "pnpm -C web *"]);
-  assert.deepEqual(json(root, ".claude/settings.local.json").sandbox.excludedCommands, ["pnpm -C web *"]);
-  const root2 = project();
-  assert.throws(() => run(["apply", "--level", "2", "--exclude", "pnpm *", "--root", root2, "--home", homeOf(root2)], env), (e) => e.code === 2);
-  assert.ok(!existsSync(join(root2, ".claude/settings.local.json")));
-  fails(root2, ["apply", "--level", "2"], 2);
-  fails(root2, ["apply", "--exclude", "pnpm -C web *"], 2);
-  const d = exec(root2, ["detect", "--level", "2", "--exclude", "pnpm -C web *"]);
-  assert.ok(d.notes.some((n) => n.includes("fuera del sandbox")));
 });
 
 test("gitignore: diff, añade una vez y avisa de lo versionado", () => {
@@ -344,4 +328,71 @@ test("sin carpetas de agentes pide apm install", () => {
 test("lineDiff marca lo añadido y lo quitado", () => {
   assert.equal(lineDiff(null, "a\n", "f"), "--- /dev/null\n+++ b/f\n+ a\n");
   assert.equal(lineDiff("a\nb\n", "a\nc\n", "f"), "--- a/f\n+++ b/f\n  a\n- b\n+ c\n");
+});
+
+// --- Escritura atómica: un fallo no deja temporales ni toca el otro fichero ---
+
+// Operaciones de fichero reales, salvo rename hacia un destino que termina en `failOn`: falla con EPERM, como en el sandbox.
+function failingFs(failOn) {
+  const real = { writeFileSync, renameSync: (a, b) => renameSyncReal(a, b), rmSync: rmSyncReal, mkdirSync };
+  return {
+    ...real,
+    renameSync: (from, to) => {
+      if (to.endsWith(failOn)) throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), { code: "EPERM" });
+      return real.renameSync(from, to);
+    },
+  };
+}
+const applyOpts = { overwrite: true, gitignore: false, originHttps: false, watchman: null };
+const leftovers = (root) => ["", ".claude", ".cursor"].flatMap((d) => (existsSync(join(root, d)) ? readdirSync(join(root, d)) : []).filter((f) => f.endsWith(".tmp")));
+
+test("si falla la escritura no queda ningún temporal", () => {
+  const root = project();
+  assert.throws(
+    () => applyAll({ root, home: homeOf(root), tools: ["claude", "cursor"], opts: applyOpts, env, watchman: { socket: null }, fsOps: failingFs("settings.local.json") }),
+    (e) => e instanceof SetupSandboxError && e.code === 5,
+  );
+  assert.deepEqual(leftovers(root), [], "no queda ningún .tmp");
+});
+
+test("si falla un fichero, el otro no se toca y se dice qué se escribió", () => {
+  // Falla el segundo (Cursor): el primero ya renombrado vuelve a no existir.
+  const root = project();
+  assert.throws(
+    () => applyAll({ root, home: homeOf(root), tools: ["claude", "cursor"], opts: applyOpts, env, watchman: { socket: null }, fsOps: failingFs("sandbox.json") }),
+    (e) => {
+      assert.equal(e.code, 5);
+      assert.deepEqual(e.written, []);
+      assert.deepEqual(e.failed, ".cursor/sandbox.json");
+      assert.match(e.message, /fuera de la sesión de Claude/);
+      return true;
+    },
+  );
+  assert.ok(!existsSync(join(root, ".claude/settings.local.json")), "el fichero de Claude Code no se queda a medias");
+  assert.ok(!existsSync(join(root, ".cursor/sandbox.json")));
+  assert.deepEqual(leftovers(root), []);
+
+  // Falla el primero con un fichero previo en el otro: el otro conserva su contenido.
+  const prev = project();
+  write(prev, ".cursor/sandbox.json", '{"mio":1}\n');
+  assert.throws(() => applyAll({ root: prev, home: homeOf(prev), tools: ["claude", "cursor"], opts: applyOpts, env, watchman: { socket: null }, fsOps: failingFs("settings.local.json") }), (e) => e.code === 5);
+  assert.equal(read(prev, ".cursor/sandbox.json"), '{"mio":1}\n');
+  assert.ok(!existsSync(join(prev, ".claude/settings.local.json")));
+  assert.deepEqual(leftovers(prev), []);
+});
+
+// Fallo real: en macOS, un destino con la marca uchg hace fallar el rename con EPERM aunque el temporal se escriba.
+const canLock = process.platform === "darwin" && spawnSync("chflags", ["-h"], { encoding: "utf8" }).error === undefined;
+test("con un fallo real del rename no queda temporal ni se toca el otro fichero", { skip: canLock ? false : "chflags uchg solo existe en macOS" }, () => {
+  const root = project();
+  write(root, ".claude/settings.local.json", "{}\n");
+  execFileSync("chflags", ["uchg", join(root, ".claude/settings.local.json")]);
+  try {
+    assert.throws(() => run(["apply", "--overwrite", "--root", root, "--home", homeOf(root)], env), (e) => e instanceof SetupSandboxError && e.code === 5);
+  } finally {
+    execFileSync("chflags", ["nouchg", join(root, ".claude/settings.local.json")]);
+  }
+  assert.equal(read(root, ".claude/settings.local.json"), "{}\n");
+  assert.ok(!existsSync(join(root, ".cursor/sandbox.json")), "Cursor no se escribe si falla Claude Code");
+  assert.deepEqual(leftovers(root), []);
 });

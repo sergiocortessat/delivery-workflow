@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export class SetupSandboxError extends Error {
   constructor(message, code = 1) {
@@ -24,6 +24,15 @@ export const ALLOW_RULES = [
   "Bash(git branch --list *)",
   "Bash(gh pr view *)",
   "Bash(gh issue view *)",
+];
+// Acciones de git que cambian el repositorio o su configuración: piden aprobación aunque otra regla las permita.
+export const ASK_RULES = [
+  "Bash(git push *)",
+  "Bash(git reset*)",
+  "Bash(git clean*)",
+  "Bash(git config*)",
+  "Bash(git remote*)",
+  "Bash(git -C *)",
 ];
 
 // file: el fichero del proyecto que escribe la skill. global: el de la carpeta personal, que solo se lee.
@@ -58,22 +67,9 @@ export function isBroadRule(rule) {
   return tokens.length <= 1 || tokens.some((t) => t.includes("*"));
 }
 
-// Un comando de excludedCommands sale del sandbox: tiene que fijar al menos un argumento antes del *.
-export function checkExclude(pattern) {
-  const p = String(pattern ?? "").trim();
-  if (!p) throw new SetupSandboxError("--exclude vacío.", 2);
-  if (/[;&|`$<>(){}]/.test(p)) throw new SetupSandboxError(`«${p}»: un comando excluido no lleva operadores de shell.`, 2);
-  const star = p.indexOf("*");
-  const fixed = (star < 0 ? p : p.slice(0, star)).trim().split(/\s+/).filter(Boolean);
-  if (fixed.length < 2) {
-    throw new SetupSandboxError(`«${p}» es demasiado amplio: fija al menos un argumento antes del *, por ejemplo «pnpm -C <paquete> *».`, 2);
-  }
-  return p;
-}
+// --- Configuración que escribe la skill ---
 
-// --- Configuración de cada nivel ---
-
-export function claudeLevel({ level = 1, excludes = [], socket = null } = {}) {
+export function claudeLevel({ socket = null } = {}) {
   const sandbox = {
     enabled: true,
     failIfUnavailable: true,
@@ -81,8 +77,7 @@ export function claudeLevel({ level = 1, excludes = [], socket = null } = {}) {
     allowUnsandboxedCommands: false,
     network: { allowedDomains: [...DOMAINS], ...(socket ? { allowUnixSockets: [socket] } : {}) },
   };
-  if (level === 2) sandbox.excludedCommands = excludes.map(checkExclude);
-  return { sandbox, permissions: { allow: [...ALLOW_RULES] } };
+  return { sandbox, permissions: { allow: [...ALLOW_RULES], ask: [...ASK_RULES] } };
 }
 
 export function cursorPolicy() {
@@ -126,9 +121,8 @@ export function mergeClaude(existing, wanted) {
   const notes = [];
   const broad = (data.permissions?.allow ?? []).filter(isBroadRule);
   if (broad.length) notes.push(`El fichero ya tenía reglas amplias en permissions.allow: ${broad.join(", ")}. La skill no las quita: decide si las conservas.`);
-  const wantedExcludes = wanted.sandbox?.excludedCommands ?? [];
-  const extra = (data.sandbox?.excludedCommands ?? []).filter((c) => !wantedExcludes.includes(c));
-  if (extra.length) notes.push(`sandbox.excludedCommands ya tenía ${extra.join(", ")}. Esos comandos salen del sandbox; la skill no los quita.`);
+  const excluded = data.sandbox?.excludedCommands ?? [];
+  if (excluded.length) notes.push(`sandbox.excludedCommands ya tenía ${excluded.join(", ")}. Esos comandos se ejecutan fuera del sandbox completo; la skill no los quita.`);
   return { data, notes };
 }
 
@@ -226,12 +220,70 @@ export function assertInside(root, path) {
   if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) throw new SetupSandboxError(`Ruta fuera del proyecto: ${path}. La skill solo escribe dentro del proyecto.`, 1);
 }
 
-function writeAtomic(root, path, text) {
-  assertInside(root, path);
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, text);
-  renameSync(tmp, path);
+const REAL_FS = { writeFileSync, renameSync, rmSync, mkdirSync };
+
+export const OUTSIDE_SESSION = "Ejecuta apply en tu terminal, fuera de la sesión de Claude Code: dentro de su sandbox estos ficheros están protegidos.";
+
+// Escribe todos los ficheros o ninguno. Cada uno se prepara en un temporal, que se borra siempre (finally).
+// Si un rename falla, los ya escritos vuelven a su contenido anterior, y el error dice qué se escribió y qué no.
+// writes: [{file, path, before (texto o null), after}].
+export function writeAll(root, writes, fsOps = REAL_FS) {
+  for (const w of writes) assertInside(root, w.path);
+  const temps = [];
+  const committed = [];
+  try {
+    for (const w of writes) {
+      fsOps.mkdirSync(dirname(w.path), { recursive: true });
+      const tmp = `${w.path}.${process.pid}.tmp`;
+      temps.push(tmp);
+      fsOps.writeFileSync(tmp, w.after);
+    }
+    for (const [i, w] of writes.entries()) {
+      try {
+        fsOps.renameSync(temps[i], w.path);
+      } catch (e) {
+        const restored = [];
+        const notRestored = [];
+        for (const c of committed.reverse()) {
+          try {
+            if (c.before === null) fsOps.rmSync(c.path, { force: true });
+            else fsOps.writeFileSync(c.path, c.before);
+            restored.push(c.file);
+          } catch {
+            notRestored.push(c.file);
+          }
+        }
+        const written = notRestored;
+        const untouched = writes.map((x) => x.file).filter((f) => !written.includes(f));
+        const err = new SetupSandboxError(
+          [
+            `No se pudo escribir ${w.file} (${e.code ?? e.message}).`,
+            written.length ? `Quedaron escritos y no se pudieron deshacer: ${written.join(", ")}.` : "No se ha escrito nada.",
+            untouched.length ? `Sin cambios: ${untouched.join(", ")}.` : "",
+            e.code === "EPERM" || e.code === "EACCES" ? OUTSIDE_SESSION : "",
+          ].filter(Boolean).join(" "),
+          5,
+        );
+        Object.assign(err, { failed: w.file, written, untouched, restored });
+        throw err;
+      }
+      committed.push(w);
+    }
+  } catch (e) {
+    if (e instanceof SetupSandboxError) throw e;
+    const err = new SetupSandboxError(`No se pudo preparar la escritura (${e.code ?? e.message}). No se ha escrito nada.${e.code === "EPERM" || e.code === "EACCES" ? ` ${OUTSIDE_SESSION}` : ""}`, 5);
+    Object.assign(err, { failed: null, written: [], untouched: writes.map((x) => x.file), restored: [] });
+    throw err;
+  } finally {
+    for (const tmp of temps) {
+      try {
+        fsOps.rmSync(tmp, { force: true });
+      } catch {
+        /* el temporal ya no existe o no se puede borrar: no tapa el error original */
+      }
+    }
+  }
+  return writes.map((w) => w.file);
 }
 
 function readIfExists(path) {
@@ -271,6 +323,8 @@ export function planFile(root, tool, opts) {
     tool,
     name: t.name,
     file: t.file,
+    path,
+    before,
     exists,
     result: unchanged ? "igual" : exists ? "cambiado" : "nuevo",
     diff: unchanged ? "" : lineDiff(before, after, t.file),
@@ -397,30 +451,40 @@ export function toolsPresent(root) {
     .map(([tool]) => tool);
 }
 
-function levelOptions(opts, watchman) {
-  if (opts.level === 2 && !opts.excludes.length) throw new SetupSandboxError("El nivel 2 necesita al menos un --exclude con un comando concreto.", 2);
-  if (opts.level !== 2 && opts.excludes.length) throw new SetupSandboxError("--exclude solo vale con --level 2.", 2);
+function configOptions(opts, watchman) {
   let socket = null;
   if (opts.watchman === "socket") {
     if (!watchman.socket) throw new SetupSandboxError(`No se detectó el socket de watchman${watchman.reason ? ` (${watchman.reason})` : ""}. Usa --watchman doc.`, 3);
     socket = watchman.socket;
   }
-  return { level: opts.level, excludes: opts.excludes, socket };
+  return { socket };
+}
+
+const SCRIPT = fileURLToPath(import.meta.url);
+
+// El comando que la persona lanza en su terminal: apply no se ejecuta dentro de una sesión de Claude Code con sandbox.
+export function applyCommand(root, opts, files) {
+  const rel = relative(root, SCRIPT);
+  const script = rel.startsWith("..") || isAbsolute(rel) ? SCRIPT : rel;
+  const args = ["node", JSON.stringify(script), "apply"];
+  if (files.some((f) => f.result === "cambiado")) args.push("--overwrite");
+  if (opts.watchman) args.push("--watchman", opts.watchman);
+  if (opts.target) args.push("--target", opts.target);
+  return args.join(" ");
 }
 
 export function detectReport({ root, home, tools, opts, env = process.env, watchman = watchmanState(env) }) {
-  const level = levelOptions(opts, watchman);
-  const files = tools.map((tool) => planFile(root, tool, level)).map(({ after, ...rest }) => rest);
+  const config = configOptions(opts, watchman);
+  const files = tools.map((tool) => planFile(root, tool, config)).map(({ after, before, path, ...rest }) => rest);
   const gi = gitignorePlan(root, tools.map((t) => TOOLS[t].file));
   const { after: _after, ...gitignore } = gi;
   const tests = testsState(root);
   const notes = [];
-  if (opts.level === 2) notes.push(`Nivel 2: ${opts.excludes.join(", ")} se ejecutan fuera del sandbox, sin sus límites de ficheros ni de red. Una llamada que empiece por «cd x &&» no coincide: usa la forma «pnpm -C <paquete>».`);
   if (tests.hasTests && !watchman.socket) notes.push(`Si pnpm test falla por watchman dentro del sandbox: ${docCommand(tests.jestConfig)}.`);
   return {
     root,
-    level: opts.level,
     files,
+    applyCommand: applyCommand(root, opts, files),
     gitignore,
     origin: originState(root),
     globals: tools.map((tool) => globalReport(home, tool)),
@@ -430,20 +494,21 @@ export function detectReport({ root, home, tools, opts, env = process.env, watch
   };
 }
 
-export function applyAll({ root, home, tools, opts, env = process.env, watchman = watchmanState(env) }) {
-  const level = levelOptions(opts, watchman);
-  const plans = tools.map((tool) => planFile(root, tool, level));
+export function applyAll({ root, home, tools, opts, env = process.env, watchman = watchmanState(env), fsOps = REAL_FS }) {
+  const config = configOptions(opts, watchman);
+  const plans = tools.map((tool) => planFile(root, tool, config));
   const blocked = plans.filter((p) => p.result === "cambiado" && !opts.overwrite);
   if (blocked.length) {
     throw new SetupSandboxError(`${blocked.map((p) => p.file).join(" y ")} ya existe y cambiaría. Enseña el diff de detect, pregunta y repite con --overwrite. No se ha escrito nada.`, 4);
   }
-  for (const p of plans) if (p.result !== "igual") writeAtomic(root, join(root, p.file), p.after);
-  const files = plans.map(({ after, diff, ...rest }) => rest);
+  const gi = gitignorePlan(root, tools.map((t) => TOOLS[t].file));
+  const writes = plans.filter((p) => p.result !== "igual").map((p) => ({ file: p.file, path: p.path, before: p.before, after: p.after }));
+  if (opts.gitignore && gi.missing.length) writes.push({ file: ".gitignore", path: join(root, ".gitignore"), before: readIfExists(join(root, ".gitignore")), after: gi.after });
+  writeAll(root, writes, fsOps);
+  const files = plans.map(({ after, diff, before, path, ...rest }) => rest);
 
   let gitignore = { result: "sin cambios" };
-  const gi = gitignorePlan(root, tools.map((t) => TOOLS[t].file));
   if (opts.gitignore && gi.missing.length) {
-    writeAtomic(root, join(root, ".gitignore"), gi.after);
     gitignore = { result: "cambiado", added: gi.missing };
   } else if (gi.missing.length) {
     gitignore = { result: "pendiente", missing: gi.missing };
@@ -554,26 +619,21 @@ export function verifyChecks({ root, home, env = process.env, exec = defaultExec
 export const USAGE = [
   "Uso: setup-sandbox.mjs <detect|apply|verify> [opciones]",
   "  detect    Qué escribiría apply (diff por fichero), .gitignore, origin, globales, watchman y tests (JSON). No escribe nada.",
-  "  apply     Escribe .claude/settings.local.json y .cursor/sandbox.json en el proyecto.",
+  "  apply     Escribe .claude/settings.local.json y .cursor/sandbox.json en el proyecto. Se lanza en la terminal, fuera de una sesión de Claude Code con sandbox.",
   "  verify    Ejecuta las pruebas del sandbox y dice, por prueba, si da lo esperado.",
-  "Opciones: --level 1|2  --exclude CMD (repetible, nivel 2)  --overwrite  --gitignore  --origin-https  --watchman socket|doc",
+  "Opciones: --overwrite  --gitignore  --origin-https  --watchman socket|doc",
   "          --target claude|cursor  --skip-tests (verify)  --root RUTA  --home RUTA",
 ].join("\n");
 
 export function parseArgs(argv) {
-  const opts = { command: argv[0], level: 1, excludes: [], overwrite: false, gitignore: false, originHttps: false, watchman: null, target: null, skipTests: false, root: null, home: null };
+  const opts = { command: argv[0], overwrite: false, gitignore: false, originHttps: false, watchman: null, target: null, skipTests: false, root: null, home: null };
   const value = (i, flag) => {
     if (i >= argv.length || argv[i].startsWith("--")) throw new SetupSandboxError(`${flag} necesita un valor.\n${USAGE}`, 2);
     return argv[i];
   };
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--level") {
-      const v = value(++i, a);
-      if (v !== "1" && v !== "2") throw new SetupSandboxError("--level vale 1 o 2.", 2);
-      opts.level = Number(v);
-    } else if (a === "--exclude") opts.excludes.push(checkExclude(value(++i, a)));
-    else if (a === "--overwrite") opts.overwrite = true;
+    if (a === "--overwrite") opts.overwrite = true;
     else if (a === "--gitignore") opts.gitignore = true;
     else if (a === "--origin-https") opts.originHttps = true;
     else if (a === "--skip-tests") opts.skipTests = true;
