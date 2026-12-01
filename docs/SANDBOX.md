@@ -30,6 +30,8 @@ Nivel 1, por defecto:
 
 Las reglas llevan un espacio antes del `*`. Según la [documentación de permisos de Claude Code](https://code.claude.com/docs/en/permissions), `Bash(git diff *)` aprueba `git diff` con o sin argumentos, y no `git difftool`. Sin el espacio, `Bash(git diff*)` aprobaría también `git difftool`, que lanza un programa externo.
 
+`Bash(git diff *)` y `Bash(git log *)` aceptan también `--output=<fichero>`, que escribe un fichero. Dentro del sandbox, la escritura queda limitada al proyecto y a las carpetas que el sandbox permite. Si no quieres aprobar esa escritura sin preguntar, quita esas dos reglas de tu `.claude/settings.local.json`.
+
 Nunca escribe reglas amplias (`Bash(git *)`, `Bash(gh *)`, `Bash(pnpm *)`), ni lecturas de `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.config/git` o ficheros `.env`, ni hosts SSH. Si guardas el token de `gh` en un fichero y no en el llavero, `gh` no lo podrá leer dentro del sandbox. Permitir esa lectura es una decisión aparte: abre a los comandos del sandbox un fichero con un token.
 
 Nivel 2, opcional: `sandbox.excludedCommands` con comandos concretos, como `pnpm -C web *`. **Esos comandos se ejecutan fuera del sandbox**, sin sus límites de ficheros ni de red. La skill rechaza un patrón sin argumento fijo antes del `*` (`pnpm *`). Según la documentación de Claude Code, una llamada que contiene `cd` sigue en el sandbox aunque el comando coincida, así que `cd web && pnpm test` no coincide: usa `pnpm -C web test`. Está pendiente de comprobar en una sesión real.
