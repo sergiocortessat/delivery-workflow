@@ -1,6 +1,6 @@
 # Sandbox del proyecto
 
-`/setup-sandbox` deja tu copia del proyecto con el sandbox activo y permisos acotados, en Claude Code y en Cursor. Se lanza a mano tras `apm install` o `apm update`. No se ejecuta sola: [docs/MODELS.md](MODELS.md) explica por qué el paquete no usa hooks de instalación.
+`/setup-sandbox` deja tu copia del proyecto con el sandbox activo y permisos acotados, en Claude Code y en Cursor. Se lanza a mano tras `apm install` o `apm update`. No se ejecuta sola, a propósito: cambia la configuración de seguridad de tu copia y cada persona decide cuándo aplicarla.
 
 La skill solo escribe dentro del proyecto. Lee tu configuración global para avisarte de conflictos y nunca la cambia: es tu decisión.
 
@@ -125,6 +125,6 @@ Desde la raíz del proyecto (la carpeta es `.agents/skills` en opencode, Cursor 
 
 ```bash
 node .claude/skills/setup-sandbox/scripts/setup-sandbox.mjs detect
-node .claude/skills/setup-sandbox/scripts/setup-sandbox.mjs apply --gitignore   # en tu terminal; --overwrite si un fichero ya existe
+node .claude/skills/setup-sandbox/scripts/setup-sandbox.mjs apply --gitignore   # en tu terminal; --overwrite si un fichero ya existe y cambia
 node .claude/skills/setup-sandbox/scripts/setup-sandbox.mjs verify              # en una sesión nueva, dentro del sandbox
 ```
