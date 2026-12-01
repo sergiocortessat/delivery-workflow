@@ -1,11 +1,12 @@
 ---
 name: setup-sandbox
-description: "Deja el proyecto con el sandbox activo y permisos acotados en Claude Code y Cursor: escribe .claude/settings.local.json y .cursor/sandbox.json, enseña el diff antes, no versiona nada, avisa de los conflictos de la config global sin tocarla y comprueba el resultado con verify. Úsala tras apm install o apm update, o para ampliar permisos poco a poco."
+description: "Deja el proyecto con el sandbox activo y permisos acotados en Claude Code y Cursor: escribe .claude/settings.local.json y .cursor/sandbox.json, enseña el diff antes, no versiona nada, avisa de los conflictos de la config global sin tocarla y comprueba el resultado con verify. apply lo lanza la persona en su terminal. Úsala tras apm install o apm update."
 ---
 
 ### Herramienta: SETUP_SANDBOX
 
-- **Descripción**: Úsala para dejar el proyecto con el sandbox activo, permisos acotados y una forma clara de ampliarlos. Escribe solo dentro del proyecto: `.claude/settings.local.json` (Claude Code), `.cursor/sandbox.json` (Cursor) y, con permiso, `.gitignore` y la URL de `origin`. Los ficheros globales (`~/.claude/settings.json`, `~/.cursor/sandbox.json`) solo se leen, para avisar de conflictos.
+- **Descripción**: Úsala para dejar el proyecto con el sandbox activo y permisos acotados. Escribe solo dentro del proyecto: `.claude/settings.local.json` (Claude Code), `.cursor/sandbox.json` (Cursor) y, con permiso, `.gitignore` y la URL de `origin`. Los ficheros globales (`~/.claude/settings.json`, `~/.cursor/sandbox.json`) solo se leen, para avisar de conflictos.
+- **Quién ejecuta cada orden**: tú lanzas `detect`, `verify` y el paso de `check-status`. **Nunca lances `apply`**: lo ejecuta la persona en su terminal, fuera de una sesión de Claude Code con sandbox. Dentro de esa sesión, el sandbox protege `.claude/settings.local.json` y `apply` falla.
 - **Comando de Terminal**: `node "<carpeta de esta skill>/scripts/setup-sandbox.mjs" ORDEN [OPCIONES]`, desde la raíz del repositorio.
 
 La carpeta de esta skill es la que contiene este `SKILL.md`: en opencode, Cursor y Codex, `.agents/skills/setup-sandbox`; en Claude Code, `${CLAUDE_SKILL_DIR}`. La skill configura Claude Code y Cursor; opencode y Codex quedan fuera.
@@ -13,23 +14,21 @@ La carpeta de esta skill es la que contiene este `SKILL.md`: en opencode, Cursor
 #### Especificación de Argumentos
 
 1. **Orden** _(Obligatorio)_:
-   - `detect`: no escribe nada. Devuelve, por fichero, `result` (`nuevo`, `cambiado` o `igual`) y el `diff`; el estado de `.gitignore`, de `origin`, de los globales, de watchman y de los tests. Acepta las mismas opciones de nivel que `apply`, para enseñar el diff exacto.
-   - `apply`: escribe los ficheros. Fusiona con lo que ya hay: conserva las demás claves y las entradas de las listas. Repetirlo da `igual`.
+   - `detect`: no escribe nada. Devuelve, por fichero, `result` (`nuevo`, `cambiado` o `igual`) y el `diff`; `applyCommand`, el comando de `apply` para la terminal; el estado de `.gitignore`, de `origin`, de los globales, de watchman y de los tests. Acepta `--watchman` y `--target`, como `apply`, para enseñar el diff exacto.
+   - `apply`: escribe los ficheros. Lo lanza la persona en su terminal, no tú. Fusiona con lo que ya hay: conserva las demás claves y las entradas de las listas. Escribe todos los ficheros o ninguno. Repetirlo da `igual`.
    - `verify`: ejecuta las pruebas del sandbox y devuelve, por prueba, `expected`, `result` y `ok` (`true`, `false` o `null` si no se puede comprobar).
-2. **`--level 1|2`** _(Opcional)_: nivel 1 por defecto. El nivel 2 añade `sandbox.excludedCommands` y necesita `--exclude`.
-3. **`--exclude CMD`** _(Opcional, repetible, solo nivel 2)_: un comando concreto que sale del sandbox, por ejemplo `pnpm -C web *`. El script rechaza un patrón sin argumento fijo antes del `*` (`pnpm *`, `git *`).
-4. **`--overwrite`** _(Opcional)_: permite cambiar un fichero que ya existe. Sin ella, `apply` sale con 4 y no escribe nada.
-5. **`--gitignore`** _(Opcional)_: añade a `.gitignore` los ficheros que su `.gitignore` no excluye.
-6. **`--origin-https`** _(Opcional)_: cambia `origin` de SSH a la URL HTTPS que propone `detect`.
-7. **`--watchman socket|doc`** _(Opcional)_: `socket` añade solo el socket detectado a `sandbox.network.allowUnixSockets`; `doc` no cambia la config y devuelve el comando de tests sin watchman.
-8. **`--target claude|cursor`** _(Opcional)_: una sola herramienta. Por defecto, las que tengan carpeta de agentes.
-9. **`--skip-tests`** _(Opcional, solo `verify`)_: no lanza `pnpm test`.
+2. **`--overwrite`** _(Opcional)_: permite cambiar un fichero que ya existe. Sin ella, `apply` sale con 4 y no escribe nada.
+3. **`--gitignore`** _(Opcional)_: añade a `.gitignore` los ficheros que su `.gitignore` no excluye.
+4. **`--origin-https`** _(Opcional)_: cambia `origin` de SSH a la URL HTTPS que propone `detect`.
+5. **`--watchman socket|doc`** _(Opcional)_: `socket` añade solo el socket detectado a `sandbox.network.allowUnixSockets`; `doc` no cambia la config y devuelve el comando de tests sin watchman.
+6. **`--target claude|cursor`** _(Opcional)_: una sola herramienta. Por defecto, las que tengan carpeta de agentes.
+7. **`--skip-tests`** _(Opcional, solo `verify`)_: no lanza `pnpm test`.
 
 #### Qué escribe
 
-- **Claude Code, nivel 1** (`.claude/settings.local.json`): `sandbox.enabled: true`, `sandbox.failIfUnavailable: true`, `sandbox.autoAllowBashIfSandboxed: false`, `sandbox.allowUnsandboxedCommands: false`, `sandbox.network.allowedDomains` con `github.com`, `api.github.com` y `registry.npmjs.org`, y `permissions.allow` con `Bash(git status *)`, `Bash(git log *)`, `Bash(git diff *)`, `Bash(git branch --show-current *)`, `Bash(git branch --list *)`, `Bash(gh pr view *)` y `Bash(gh issue view *)`.
+- **Claude Code** (`.claude/settings.local.json`): `sandbox.enabled: true`, `sandbox.failIfUnavailable: true`, `sandbox.autoAllowBashIfSandboxed: false`, `sandbox.allowUnsandboxedCommands: false`, `sandbox.network.allowedDomains` con `github.com`, `api.github.com` y `registry.npmjs.org`, y `permissions.allow` con `Bash(git status *)`, `Bash(git log *)`, `Bash(git diff *)`, `Bash(git branch --show-current *)`, `Bash(git branch --list *)`, `Bash(gh pr view *)` y `Bash(gh issue view *)`, y `permissions.ask` con `Bash(git push *)`, `Bash(git reset*)`, `Bash(git clean*)`, `Bash(git config*)`, `Bash(git remote*)` y `Bash(git -C *)`: esas acciones piden aprobación aunque otra regla las permita.
 - **Cursor** (`.cursor/sandbox.json`): solo `networkPolicy`, con `default: "deny"` y los mismos dominios.
-- **Nunca**: `"type": "insecure_none"`, `networkPolicy.default: "allow"`, reglas amplias en `permissions.allow`, lecturas de `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.config/git` o `.env`, ni hosts SSH.
+- **Nunca**: `"type": "insecure_none"`, `networkPolicy.default: "allow"`, comandos que se ejecuten fuera del sandbox, reglas amplias en `permissions.allow`, lecturas de `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.config/git` o `.env`, ni hosts SSH.
 
 #### Reglas de Invocación Críticas
 
@@ -42,15 +41,14 @@ La carpeta de esta skill es la que contiene este `SKILL.md`: en opencode, Cursor
   5. Si `origin.ssh` es `true`, avisa de que dentro del sandbox no resuelve y ofrece la URL de `origin.https`. Pasa `--origin-https` solo si la persona dice que sí.
   6. Si el proyecto tiene tests (`tests.hasTests`), avisa de que `pnpm test` puede fallar dentro del sandbox por el socket de watchman y ofrece dos opciones para que elija: permitir solo el socket detectado (`--watchman socket`, si `watchman.socket` tiene valor; si `watchman.deduced` es `true`, di que la ruta se dedujo del error de watchman), o documentar `tests.docCommand` (`--watchman doc`).
   7. Pregunta **una vez** si aplica. Si algún fichero existe y cambia, la respuesta afirmativa es el permiso para `--overwrite`.
-  8. Lanza `apply` con las mismas opciones. Muestra una tabla con fichero y `result`, el resultado de `.gitignore` y de `origin`, y las `notes`. Si `origin.result` es `fallido`, da a la persona `origin.command` para que lo lance en su terminal.
-  9. Pide a la persona que abra una sesión nueva y lance `verify` dentro del sandbox, sin permisos extra. Con `autoAllowBashIfSandboxed: false`, cada comando pide aprobación: es lo esperado.
+  8. **No lances `apply`.** Da a la persona el comando exacto para su terminal: `applyCommand` de `detect`, con `--gitignore` y `--origin-https` si los aceptó. Pídele que lo lance desde la raíz del proyecto, fuera de la sesión de Claude Code, y que te pegue su salida. Con esa salida, muestra una tabla con fichero y `result`, el resultado de `.gitignore` y de `origin`, y las `notes`. Si `origin.result` es `fallido`, dale `origin.command`.
+  9. Pide a la persona que abra una sesión nueva, para que cargue la config, y lanza `verify` dentro del sandbox, sin permisos extra. Con `autoAllowBashIfSandboxed: false`, cada comando pide aprobación: es lo esperado.
   10. Después de `verify`, el paso del token: `verify` no comprueba ningún token. En la misma sesión y desde la raíz del proyecto, lanza `bash .claude/skills/check-status/scripts/check-status.sh` (en Cursor, `.agents/skills/check-status/scripts/check-status.sh`) y copia sus líneas «Token de GitHub» y «GitHub CLI» tal como salen, en la issue y junto al resultado de `verify`. Sigue lo que diga la línea `GitHub CLI`: solo «rechaza el token del .env» pide cambiar el token; «la red está bloqueada» y «no se pudo comprobar la cuenta» no lo piden.
-- **Nivel 2**: Solo si la persona lo pide. Antes de activarlo, explica que los comandos de `excludedCommands` se ejecutan fuera del sandbox, sin sus límites de ficheros ni de red. Una llamada que empieza por `cd x &&` no coincide con la regla: usa la forma `pnpm -C <paquete> …`. No lo des por comprobado sin probarlo en la sesión de la persona.
-- **Cursor**: El proyecto no fija el modo de aprobación. Di siempre que, en nuestras pruebas, los comandos dentro del sandbox de Cursor se ejecutaron sin preguntar y que el proyecto no lo puede cambiar. Enseña esta lista de comprobación para Settings > Agents > Approvals & Execution:
+- **Cursor**: No se ha probado en la última ronda. El proyecto no fija el modo de aprobación. Di siempre que, en nuestras pruebas, los comandos dentro del sandbox de Cursor se ejecutaron sin preguntar y que el proyecto no lo puede cambiar. Enseña esta lista de comprobación para Settings > Agents > Approvals & Execution:
   - El modo de ejecución usa el sandbox.
   - La allowlist no tiene comandos amplios (`git`, `gh`, `pnpm` sin argumentos).
   - Lo que esté fuera del sandbox pide aprobación.
 - **`verify`**: Lánzalo dentro del sandbox, sin pedir permisos extra ni salir de él. Enseña cada prueba con su esperado y su resultado. Una prueba con `ok: false` es un fallo: dilo. Si `ok` es `null`, di que no se pudo comprobar y por qué. Si las `notes` dicen que verify no corrió dentro del sandbox, dilo antes que nada.
 - **Pendiente**: `git push` por HTTPS dentro del sandbox no está verificado con las credenciales de la persona. Dilo en el reporte.
 - **Secretos**: El script no lee `.env` ni imprime tokens. Si una salida trae un secreto, no lo repitas.
-- **Procesamiento de respuestas**: El script escribe JSON. Si el código de salida no es 0, lee el error y comunícalo: 2 es un argumento mal escrito o un patrón demasiado amplio, 3 es un JSON inválido o falta la carpeta de agentes, 4 es un fichero existente que cambiaría sin `--overwrite`. En ningún caso se ha escrito nada.
+- **Procesamiento de respuestas**: El script escribe JSON. Si el código de salida no es 0, lee el error y comunícalo: 2 es un argumento mal escrito, 3 es un JSON inválido o falta la carpeta de agentes, 4 es un fichero existente que cambiaría sin `--overwrite`. En esos casos no se ha escrito nada. 5 es un fallo al escribir: el mensaje dice qué se escribió y qué no, y si el error es de permisos, que `apply` se lance en la terminal, fuera de la sesión de Claude Code.
