@@ -70,7 +70,7 @@ else
   done
 fi
 
-tmp_index=$(mktemp)
+tmp_index=$(mktemp "${TMPDIR:-/tmp}/manage-empty-commit.XXXXXX")
 cleanup() { rm -f "$tmp_index"; }
 trap cleanup EXIT
 

@@ -160,9 +160,24 @@ fi
 
 gitlab="$(dirname "${BASH_SOURCE[0]}")/gitlab.mjs"
 token=no
-token_error=$(mktemp)
-forge_error=$(mktemp)
-trap 'rm -f "$token_error" "$forge_error"' EXIT
+token_error=$(mktemp "${TMPDIR:-/tmp}/check-status.XXXXXX")
+forge_error=$(mktemp "${TMPDIR:-/tmp}/check-status.XXXXXX")
+user_error=$(mktemp "${TMPDIR:-/tmp}/check-status.XXXXXX")
+trap 'rm -f "$token_error" "$forge_error" "$user_error"' EXIT
+
+# Por qué falló gh api user: GitHub rechaza el token, o no se llegó a GitHub.
+github_user_failure() {
+  local error=$1
+  if grep -qiE 'HTTP 401|Bad credentials' "$error"; then
+    echo "GitHub rechaza el token del .env. Crea otro y cámbialo."
+  elif grep -qiE 'error connecting|dial tcp|proxyconnect|connection refused|no such host|could not resolve|timeout|network is unreachable|connection reset|unexpected EOF' "$error"; then
+    echo "la red está bloqueada: no se pudo conectar con GitHub. Comprueba la red o el sandbox; el token no se ha comprobado."
+  elif [[ -s "$error" ]]; then
+    echo "no se pudo comprobar la cuenta: $(sed -n 1p "$error")"
+  else
+    echo "no se pudo comprobar la cuenta."
+  fi
+}
 
 # Sin Node: dice si el repositorio es de GitLab, por GIT_WORKFLOW_FORGE (entorno o .env) o por origin.
 looks_like_gitlab() {
@@ -223,10 +238,10 @@ elif [[ "$forge" == github ]]; then
     echo "GitHub CLI: no instalado. Hace falta para la issue, la pull request, las etiquetas y la spec."
   elif [[ "$token" == no ]]; then
     echo "GitHub CLI: instalado, sin token"
-  elif login=$(gh api user --jq .login 2>/dev/null) && [[ -n "$login" ]]; then
+  elif login=$(gh api user --jq .login 2>"$user_error") && [[ -n "$login" ]]; then
     echo "GitHub CLI: cuenta ${login}"
   else
-    echo "GitHub CLI: GitHub rechaza el token del .env. Crea otro y cámbialo."
+    echo "GitHub CLI: $(github_user_failure "$user_error")"
   fi
 fi
 

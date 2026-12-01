@@ -35,7 +35,7 @@ for path in "$@"; do
   fi
 done
 
-tmp_index=$(mktemp)
+tmp_index=$(mktemp "${TMPDIR:-/tmp}/commit-changes.XXXXXX")
 cleanup() { rm -f "$tmp_index"; }
 trap cleanup EXIT
 

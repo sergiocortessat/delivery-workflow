@@ -6,7 +6,7 @@ set -uo pipefail
 
 package=$(cd "$(dirname "$0")/.." && pwd)
 skills="${package}/.apm/skills"
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/scripts-test.XXXXXX") || exit 1
 trap 'rm -rf "$work"' EXIT
 failures=0
 
@@ -35,7 +35,7 @@ case "$1 $2" in
   "issue create") echo "https://github.com/owner/repo/issues/7"; exit 0 ;;
   "issue view") echo '{"body":"hola"}'; exit 0 ;;
   "pr create") echo "https://github.com/owner/repo/pull/9"; exit 0 ;;
-  "api user") [[ "$*" == *--include* ]] && printf 'HTTP/2.0 200 OK\netag: "u"\n\n{"login":"ada"}\n' || echo ada; exit 0 ;;
+  "api user") [[ -n "${FAKE_GH_USER_ERROR:-}" ]] && { echo "$FAKE_GH_USER_ERROR" >&2; exit 1; }; [[ "$*" == *--include* ]] && printf 'HTTP/2.0 200 OK\netag: "u"\n\n{"login":"ada"}\n' || echo ada; exit 0 ;;
   "api repos/owner/repo/collaborators?per_page=100&page=1") printf 'HTTP/2.0 200 OK\netag: "c"\n\n[{"login":"ada"}]\n'; exit 0 ;;
 esac
 exit 0
@@ -124,7 +124,7 @@ check "check-commit rechaza un mensaje sin tipo" bash -c "! bash '$commit_check'
 check "check-commit exige BREAKING CHANGE con !" bash -c "! bash '$commit_check' 'feat!: drop the flag' 2>/dev/null"
 check "check-commit acepta ! con su pie" bash "$commit_check" $'feat!: drop the flag\n\nBREAKING CHANGE: the flag is gone'
 check "check-commit une las líneas del asunto como git" bash -c "! bash '$commit_check' \$'fix: keep the total\\nand more.' 2>/dev/null"
-commit_repo=$(mktemp -d)
+commit_repo=$(mktemp -d "${TMPDIR:-/tmp}/scripts-test.XXXXXX") || exit 1
 git -C "$commit_repo" init -q
 git -C "$commit_repo" config user.name Test
 git -C "$commit_repo" config user.email test@example.com
@@ -211,6 +211,38 @@ check "check-status lee el token del .env" grep -q "^Token de GitHub: GITHUB_TOK
 check "check-status dice la cuenta del token" grep -q "^GitHub CLI: cuenta ada" <<<"$status"
 check "check-status informa de Node" grep -q "^Node:" <<<"$status"
 check "check-status informa de la pull request" grep -q "^Pull request: #9 CHANGES_REQUESTED issue #1" <<<"$status"
+
+# check-status: distingue la red bloqueada del token rechazado.
+status=$(FAKE_GH_USER_ERROR='HTTP 401: Bad credentials (https://api.github.com/user)' "${skills}/check-status/scripts/check-status.sh")
+check "check-status con un 401 dice que GitHub rechaza el token" grep -qx "GitHub CLI: GitHub rechaza el token del .env. Crea otro y cámbialo." <<<"$status"
+for network_error in 'error connecting to api.github.com' 'Post "https://api.github.com/graphql": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused'; do
+  status=$(FAKE_GH_USER_ERROR="$network_error" "${skills}/check-status/scripts/check-status.sh")
+  check "check-status sin red dice que la red está bloqueada (${network_error:0:20})" grep -q "^GitHub CLI: la red está bloqueada" <<<"$status"
+  check "check-status sin red no pide otro token (${network_error:0:20})" bash -c '! grep -q "Crea otro" <<<"$1"' _ "$status"
+done
+status=$(FAKE_GH_USER_ERROR='algo inesperado' "${skills}/check-status/scripts/check-status.sh")
+check "check-status con otro error lo repite" grep -qx "GitHub CLI: no se pudo comprobar la cuenta: algo inesperado" <<<"$status"
+
+# mktemp: los tres scripts crean sus temporales bajo TMPDIR, con su nombre.
+mkdir -p "${work}/mktemp-shim" "${work}/tmpdir"
+cat >"${work}/mktemp-shim/mktemp" <<MKTEMP
+#!/usr/bin/env bash
+echo "\$*" >>"${work}/mktemp.log"
+exec $(command -v mktemp) "\$@"
+MKTEMP
+chmod +x "${work}/mktemp-shim/mktemp"
+: >"${work}/mktemp.log"
+PATH="${work}/mktemp-shim:${PATH}" TMPDIR="${work}/tmpdir" "${skills}/check-status/scripts/check-status.sh" >/dev/null 2>&1
+git switch -q -c 8-feat-temp-files 2>/dev/null
+PATH="${work}/mktemp-shim:${PATH}" TMPDIR="${work}/tmpdir" "${skills}/manage-empty-commit/scripts/manage-empty-commit.sh" 8 >/dev/null 2>&1
+echo temporal >temporal.txt
+PATH="${work}/mktemp-shim:${PATH}" TMPDIR="${work}/tmpdir" bash "${skills}/commit-changes/scripts/commit-changes.sh" 'test: add a temporal file' temporal.txt >/dev/null 2>&1
+for script in check-status manage-empty-commit commit-changes; do
+  check "${script} usa mktemp con plantilla bajo TMPDIR" grep -qx "${work}/tmpdir/${script}.XXXXXX" "${work}/mktemp.log"
+done
+check "mktemp siempre recibe una plantilla" bash -c '! grep -qvE "/(check-status|manage-empty-commit|commit-changes)\.XXXXXX$" "$1"' _ "${work}/mktemp.log"
+check "los temporales se borran al terminar" test -z "$(ls -A "${work}/tmpdir")"
+git switch -q 5-knowledge-add-notes
 
 # check-status: pide Node 24. El node falso solo responde la versión.
 mkdir -p "${work}/fake-node"
@@ -587,7 +619,7 @@ check "setup-discord-notifications nombra detect" grep -q 'detect' "${sd}/SKILL.
 check "setup-discord-notifications trae el script y las tres plantillas de workflows" bash -c "test -f '${sd}/scripts/setup-discord-notifications.mjs' && for w in discord-pr-trigger discord-pr-confirmation-trigger discord-pr-publish; do test -f '${sd}/assets/workflows/'\$w.yml || exit 1; done"
 check "setup-discord-notifications trae la copia de la acción" test -f "${sd}/assets/discord-pr-notifications/action.yml"
 check "apm.yml no declara workflows ni Discord: instalar no activa nada" bash -c "! grep -qiE 'discord|workflows' '${package}/apm.yml'"
-check "detect no escribe en el proyecto" bash -c "d=\$(mktemp -d) && git -C \$d init -q && git -C \$d remote add origin https://github.com/acme/app.git && node '${sd}/scripts/setup-discord-notifications.mjs' detect --root \$d >/dev/null 2>&1; [[ -z \$(find \$d -mindepth 1 -not -path '*/.git' -not -path '*/.git/*') ]]"
+check "detect no escribe en el proyecto" bash -c "d=\$(mktemp -d \"\${TMPDIR:-/tmp}/scripts-test.XXXXXX\") && git -C \$d init -q && git -C \$d remote add origin https://github.com/acme/app.git && node '${sd}/scripts/setup-discord-notifications.mjs' detect --root \$d >/dev/null 2>&1; [[ -z \$(find \$d -mindepth 1 -not -path '*/.git' -not -path '*/.git/*') ]]"
 
 # setup-compliance: skill instalable con sus plantillas.
 sc="${skills}/setup-compliance"
