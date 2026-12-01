@@ -396,3 +396,29 @@ test("con un fallo real del rename no queda temporal ni se toca el otro fichero"
   assert.ok(!existsSync(join(root, ".cursor/sandbox.json")), "Cursor no se escribe si falla Claude Code");
   assert.deepEqual(leftovers(root), []);
 });
+
+// Rollback: el primer fichero se renombra bien y el segundo falla.
+const failSecond = (root) => applyAll({ root, home: homeOf(root), tools: ["claude", "cursor"], opts: applyOpts, env, watchman: { socket: null }, fsOps: failingFs("sandbox.json") });
+
+test("rollback: un primer fichero que no existía se borra si falla el segundo", () => {
+  const root = project();
+  assert.throws(() => failSecond(root), (e) => {
+    assert.equal(e.code, 5);
+    assert.deepEqual(e.restored, [".claude/settings.local.json"]);
+    assert.deepEqual(e.written, []);
+    return true;
+  });
+  assert.ok(!existsSync(join(root, ".claude/settings.local.json")), "el primero no existía y no se queda creado");
+  assert.ok(!existsSync(join(root, ".cursor/sandbox.json")), "el segundo no se crea");
+  assert.deepEqual(leftovers(root), [], "no queda ningún .tmp");
+});
+
+test("rollback: un primer fichero que existía conserva su contenido si falla el segundo", () => {
+  const root = project();
+  const original = '{\n  "model": "x",\n  "permissions": { "allow": ["Bash(ls *)"] }\n}\n';
+  write(root, ".claude/settings.local.json", original);
+  assert.throws(() => failSecond(root), (e) => e.code === 5 && e.restored.includes(".claude/settings.local.json"));
+  assert.equal(read(root, ".claude/settings.local.json"), original, "vuelve byte a byte a su contenido original");
+  assert.ok(!existsSync(join(root, ".cursor/sandbox.json")));
+  assert.deepEqual(leftovers(root), []);
+});
