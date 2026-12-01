@@ -166,13 +166,11 @@ user_error=$(mktemp "${TMPDIR:-/tmp}/check-status.XXXXXX")
 trap 'rm -f "$token_error" "$forge_error" "$user_error"' EXIT
 
 # Por qué falló gh api user. Aquí gh lleva el GITHUB_TOKEN del .env como GH_TOKEN, que gana a la sesión de gh.
-# Solo «Bad credentials» es un rechazo del token; «Requires authentication» es que gh no envió ninguno.
+# Solo «Bad credentials» es un rechazo del token. Cualquier otro error se repite tal cual: no se adivina la causa.
 github_user_failure() {
   local error=$1
   if grep -qiE 'Bad credentials' "$error"; then
     echo "GitHub rechaza el token del .env (GITHUB_TOKEN, que el script pasa a gh como GH_TOKEN; no la sesión de gh). Crea otro y cámbialo."
-  elif grep -qiE 'Requires authentication' "$error"; then
-    echo "gh no envió ningún token en este contexto (HTTP 401: Requires authentication). Nadie ha rechazado el token del .env: no lo cambies. Dentro del sandbox suele deberse a que gh no puede leer el llavero del sistema."
   elif grep -qiE 'error connecting|dial tcp|proxyconnect|connection refused|no such host|could not resolve|timeout|network is unreachable|connection reset|unexpected EOF' "$error"; then
     echo "la red está bloqueada: no se pudo conectar con GitHub. Comprueba la red o el sandbox; el token del .env no se ha comprobado."
   elif [[ -s "$error" ]]; then

@@ -217,12 +217,11 @@ for rejected in 'gh: Bad credentials (HTTP 401)' 'HTTP 401: Bad credentials (htt
   status=$(FAKE_GH_USER_ERROR="$rejected" "${skills}/check-status/scripts/check-status.sh")
   check "check-status con Bad credentials dice que GitHub rechaza el token del .env (${rejected:0:12})" grep -q "^GitHub CLI: GitHub rechaza el token del .env (GITHUB_TOKEN" <<<"$status"
 done
-for no_auth in 'HTTP 401: Requires authentication' 'gh: Requires authentication (HTTP 401)'; do
-  status=$(FAKE_GH_USER_ERROR="$no_auth" "${skills}/check-status/scripts/check-status.sh")
-  check "check-status con Requires authentication dice que gh no envió token (${no_auth:0:12})" grep -q "^GitHub CLI: gh no envió ningún token en este contexto" <<<"$status"
-  check "check-status con Requires authentication no culpa al token del .env (${no_auth:0:12})" bash -c '! grep -q "rechaza el token del .env" <<<"$1"' _ "$status"
-  check "check-status con Requires authentication no pide otro token (${no_auth:0:12})" bash -c '! grep -q "Crea otro" <<<"$1"' _ "$status"
-done
+# Requires authentication no es un rechazo del token: se repite el error sin inventar la causa.
+status=$(FAKE_GH_USER_ERROR='HTTP 401: Requires authentication' "${skills}/check-status/scripts/check-status.sh")
+check "check-status con Requires authentication repite el error" grep -qx "GitHub CLI: no se pudo comprobar la cuenta: HTTP 401: Requires authentication" <<<"$status"
+check "check-status con Requires authentication no culpa al token del .env" bash -c '! grep -q "rechaza el token" <<<"$1"' _ "$status"
+check "check-status con Requires authentication no pide otro token" bash -c '! grep -q "Crea otro" <<<"$1"' _ "$status"
 for network_error in 'error connecting to api.github.com' 'Post "https://api.github.com/graphql": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused'; do
   status=$(FAKE_GH_USER_ERROR="$network_error" "${skills}/check-status/scripts/check-status.sh")
   check "check-status sin red dice que la red está bloqueada (${network_error:0:20})" grep -q "^GitHub CLI: la red está bloqueada" <<<"$status"
