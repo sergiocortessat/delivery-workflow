@@ -21,8 +21,9 @@ La carpeta de esta skill es la que contiene este `SKILL.md`: en opencode, Cursor
 3. **`--gitignore`** _(Opcional)_: añade a `.gitignore` los ficheros que su `.gitignore` no excluye.
 4. **`--origin-https`** _(Opcional)_: cambia `origin` de SSH a la URL HTTPS que propone `detect`.
 5. **`--watchman socket|doc`** _(Opcional)_: `socket` añade solo el socket detectado a `sandbox.network.allowUnixSockets`; `doc` no cambia la config y devuelve el comando de tests sin watchman.
-6. **`--target claude|cursor`** _(Opcional)_: una sola herramienta. Por defecto, las que tengan carpeta de agentes.
-7. **`--skip-tests`** _(Opcional, solo `verify`)_: no lanza `pnpm test`.
+6. **`--socket RUTA`** _(Opcional, solo con `--watchman socket`)_: la ruta absoluta del socket. `detect` la pone en `applyCommand` con la ruta que enseñó, para que `apply` escriba esa y no la vuelva a calcular en la terminal. La salida de `apply` dice qué socket escribió (`socket`).
+7. **`--target claude|cursor`** _(Opcional)_: una sola herramienta. Por defecto, las que tengan carpeta de agentes.
+8. **`--skip-tests`** _(Opcional, solo `verify`)_: no lanza `pnpm test`.
 
 #### Qué escribe
 
@@ -35,7 +36,7 @@ La carpeta de esta skill es la que contiene este `SKILL.md`: en opencode, Cursor
 - **Tú hablas, el script no**: El script nunca pregunta. Las preguntas las haces tú y le pasas las respuestas con las opciones.
 - **Flujo**:
   1. Lanza `detect`. Si falla porque no hay carpeta de agentes, dile a la persona que ejecute `apm install`.
-  2. Enseña el `diff` de cada fichero con `result` distinto de `igual`, y las `notes` de cada fichero: las reglas amplias o los comandos fuera del sandbox que ya tenía su fichero local, y el aviso de Cursor. Di que los ficheros no se versionan: son de su copia.
+  2. Enseña el `diff` de cada fichero con `result` distinto de `igual`, y las `notes` de cada fichero: lo que ya tenía su fichero local y abre el sandbox o salta aprobaciones (reglas amplias, comandos fuera del sandbox, `bypassPermissions`, todos los sockets, rutas de escritura o lectura extra), y el aviso de Cursor. Di que los ficheros no se versionan: son de su copia.
   3. Enseña los globales. Por cada uno, su `summary` y sus `conflicts` con el motivo. Si `state` es `ilegible`, di «no pude leer el global» y el motivo, nunca «sin conflictos». Di que la skill no los cambia: es decisión de la persona.
   4. Si `gitignore.missing` no está vacío, enseña `gitignore.diff` y pregunta si se añade (`--gitignore`). Repite sus `notes`: un fichero ya versionado no sale de git con `.gitignore`.
   5. Si `origin.ssh` es `true`, avisa de que dentro del sandbox no resuelve y ofrece la URL de `origin.https`. Pasa `--origin-https` solo si la persona dice que sí.
@@ -52,4 +53,4 @@ La carpeta de esta skill es la que contiene este `SKILL.md`: en opencode, Cursor
 - **`verify`**: Lánzalo dentro del sandbox, sin pedir permisos extra ni salir de él. Enseña cada prueba con su esperado y su resultado. Una prueba con `ok: false` es un fallo: dilo. Si `ok` es `null`, di que no se pudo comprobar y por qué. Si las `notes` dicen que verify no corrió dentro del sandbox, dilo antes que nada.
 - **Pendiente**: `git push` por HTTPS dentro del sandbox no está verificado con las credenciales de la persona. Dilo en el reporte.
 - **Secretos**: El script no lee `.env` ni imprime tokens; quita las credenciales de la URL de `origin`. Si una salida trae un secreto, no lo repitas.
-- **Procesamiento de respuestas**: El script escribe JSON. Si el código de salida no es 0, lee el error y comunícalo: 2 es un argumento mal escrito, 3 es un JSON inválido, una clave que no es lista ni objeto, `--watchman socket` sin socket detectado o falta la carpeta de agentes, 4 es un fichero existente que cambiaría sin `--overwrite`. En esos casos no se ha escrito nada. 5 es un fallo al escribir: el mensaje dice qué se escribió y qué no, y si el error es de permisos, que `apply` se lance en la terminal, fuera de la sesión de Claude Code.
+- **Procesamiento de respuestas**: El script escribe JSON. Si el código de salida no es 0, lee el error y comunícalo: 1 es una ruta fuera del proyecto o un error no previsto (por ejemplo, sin permiso para leer un fichero del proyecto), 2 es un argumento mal escrito, 3 es un JSON inválido, una clave que no es lista ni objeto, `--watchman socket` sin socket detectado o falta la carpeta de agentes, 4 es un fichero existente que cambiaría sin `--overwrite`. En esos casos no se ha escrito nada. 5 es un fallo al escribir: el mensaje dice qué se escribió y qué no, y si el error es de permisos, que `apply` se lance en la terminal, fuera de la sesión de Claude Code.

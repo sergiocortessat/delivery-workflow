@@ -60,7 +60,7 @@ Los dos ficheros son de tu copia: cada persona lanza la skill en la suya. Si el 
 
 ## Tu configuración global
 
-La skill lee `~/.claude/settings.json` y `~/.cursor/sandbox.json` y lista lo que choca con lo que escribe. No los cambia.
+La skill lee siempre `~/.claude/settings.json` y `~/.cursor/sandbox.json`, aunque el proyecto tenga una sola de las dos herramientas, y lista lo que choca con lo que escribe. No los cambia. De tu fichero local del proyecto avisa de lo mismo antes de aplicar.
 
 | Qué reporta | Por qué importa |
 | --- | --- |
@@ -74,7 +74,7 @@ Si el fichero no existe, no hay conflicto. Si no se puede leer, por ejemplo porq
 
 ## `origin` por SSH
 
-Dentro del sandbox, un `origin` SSH (`git@github.com:…`) no resuelve. La skill lo avisa y propone la URL HTTPS. Cambia `.git/config` solo si dices que sí. Dentro del sandbox de Claude Code, `.git/config` puede estar protegido: si el cambio falla, la skill te da el comando para lanzarlo en tu terminal.
+Dentro del sandbox, un `origin` SSH (`git@github.com:…`) no resuelve. La skill lo avisa y propone la URL HTTPS. Cambia `.git/config` solo si dices que sí. **Límite conocido:** en un worktree de git, ese cambio se escribe en el `.git/config` común del repositorio principal, fuera de la carpeta del worktree. Dentro del sandbox de Claude Code, `.git/config` puede estar protegido: si el cambio falla, la skill te da el comando para lanzarlo en tu terminal.
 
 `git push` por HTTPS dentro del sandbox no está verificado con tus credenciales. Compruébalo con tu primer push.
 
@@ -82,7 +82,7 @@ Dentro del sandbox, un `origin` SSH (`git@github.com:…`) no resuelve. La skill
 
 `pnpm test` puede fallar dentro del sandbox por watchman: en macOS, `watchman get-sockname` falla al cambiar los permisos de su carpeta de estado. La skill te ofrece dos opciones:
 
-- **Permitir solo el socket de watchman** en `sandbox.network.allowUnixSockets`, con la ruta detectada. Dentro del sandbox, la ruta se deduce del propio error de watchman. No está comprobado que basta con el socket.
+- **Permitir solo el socket de watchman** en `sandbox.network.allowUnixSockets`, con la ruta detectada. Dentro del sandbox, la ruta se deduce del propio error de watchman. El comando de `apply` lleva esa misma ruta (`--socket`), así que en tu terminal se escribe la que viste en el diff, y la salida de `apply` la repite. No está comprobado que basta con el socket.
 - **Lanzar los tests sin watchman**: `pnpm exec jest --config <ruta> --no-watchman`. No cambia la configuración.
 
 ## `verify`
