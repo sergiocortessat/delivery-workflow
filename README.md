@@ -145,6 +145,8 @@ En Claude Code puedes aprobarlos de una vez en `.claude/settings.local.json`, so
 { "permissions": { "allow": ["Bash(bash:*)", "Bash(node:*)", "Bash(git:*)", "Bash(gh:*)"] } }
 ```
 
+Son reglas amplias: aprueban cualquier orden de esos comandos. `/setup-sandbox` escribe en ese mismo fichero solo lecturas concretas y avisa de estas reglas si ya están, sin quitarlas. Ver [docs/SANDBOX.md](docs/SANDBOX.md).
+
 En Cursor, la revisión automática puede pedirte aprobar en cada ronda los comentarios, las marcas de tasks y los pushes. Para que los scripts de las skills corran sin preguntar, añade `terminalAllowlist` a `~/.cursor/permissions.json` ([referencia de `permissions.json`](https://cursor.com/docs/reference/permissions)), solo si en ese equipo abres proyectos en los que confíes:
 
 ```json

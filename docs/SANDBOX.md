@@ -33,15 +33,13 @@ Las reglas de `permissions.allow` llevan un espacio antes del `*`. Según la [do
 
 Nunca escribe reglas amplias (`Bash(git *)`, `Bash(gh *)`, `Bash(pnpm *)`), ni lecturas de `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, `~/.config/git` o ficheros `.env`, ni hosts SSH. Si `gh` guarda su token en un fichero y no en el almacén de credenciales del sistema, no lo podrá leer dentro del sandbox. Permitir esa lectura es una decisión aparte: abre a los comandos del sandbox un fichero con un token.
 
-Las reglas de `permissions.ask` pidieron aprobación en modo manual y en modo auto: `git push --help` la pidió en los dos.
-
-La skill no saca ningún comando del sandbox. Lo probamos: un comando excluido del sandbox se ejecuta fuera de él por completo, sin sus límites de ficheros ni de red, y un script de `pnpm` excluido así listó `~/.ssh`.
+La skill no saca ningún comando del sandbox: un comando excluido del sandbox se ejecuta fuera de él por completo, sin sus límites de ficheros ni de red. En una prueba, un script de `pnpm` excluido así listó `~/.ssh`.
 
 ### Cursor: `.cursor/sandbox.json`
 
 Solo `networkPolicy`, con `default: "deny"` y los mismos tres dominios en `allow`. Sin `additionalReadPaths`. Si el fichero del proyecto tenía `"type": "insecure_none"`, la skill lo quita.
 
-**Cursor no se ha probado en la última ronda de pruebas.**
+**Cursor no se ha probado con esta configuración.**
 
 - El formato del fichero (`networkPolicy` con `default` y `allow`) coincide con la [referencia del sandbox de Cursor](https://cursor.com/docs/reference/sandbox).
 - El modo de red por defecto de Cursor es «sandbox.json + Defaults»: a los dominios del fichero añade los dominios por defecto de Cursor.
@@ -68,6 +66,7 @@ La skill lee `~/.claude/settings.json` y `~/.cursor/sandbox.json` y lista lo que
 | --- | --- |
 | `sandbox.enabled: false`, `allowUnsandboxedCommands: true`, `autoAllowBashIfSandboxed: true`, `failIfUnavailable: false` | El fichero local tiene más prioridad, pero en tus otros proyectos sigue así. |
 | Comandos excluidos del sandbox, `allowedDomains` distintos de los de la skill, `allowUnixSockets`, `allowAllUnixSockets`, `filesystem.allowWrite` o `allowRead` | Claude Code suma las listas de todos los niveles: lo global también vale en el proyecto. |
+| `sandbox.filesystem.disabled: true` | Apaga el aislamiento de ficheros. Solo se respeta desde la config de usuario: el proyecto no lo puede cambiar. |
 | Reglas amplias en `permissions.allow` y `defaultMode: bypassPermissions` | Se suman o saltan las aprobaciones. |
 | Cursor: `type: insecure_none`, `networkPolicy.default: allow`, dominios con comodín, `additionalReadPaths` | Apagan o amplían el sandbox. |
 
@@ -110,11 +109,11 @@ Lo que no se puede comprobar (no existe `~/.ssh`, falta `curl`, no hay tests) sa
 Probado en Claude Code con esta configuración:
 
 - Con `autoAllowBashIfSandboxed: false`, `node --version` pidió aprobación en modo manual.
-- Las reglas de `permissions.ask` pidieron aprobación en modo manual y en modo auto.
+- Las reglas de `permissions.ask` pidieron aprobación en modo manual y en modo auto: `git push --help` la pidió en los dos.
 
 Pendiente de comprobar:
 
-1. Que una regla `ask` gana a una `allow` que también coincide, y que `allowUnsandboxedCommands: false` en la config de usuario gana a un `true` del proyecto. Lo dice la documentación de Claude Code (desde 2.1.285).
+1. Que una regla `ask` gana a una `allow` que también coincide, y que `allowUnsandboxedCommands: false` en la config de usuario gana a un `true` del proyecto. Lo dice la [documentación de Claude Code](https://code.claude.com/docs/en/sandboxing).
 2. Que `allowUnsandboxedCommands: false` impide el reintento fuera del sandbox. `touch /tmp/<nombre>` falló sin ofrecer reintento, pero la herramienta de la prueba ya tenía el reintento desactivado: no es concluyente.
 3. `git push` por HTTPS con las credenciales de cada persona.
 4. Cursor, con esta configuración.
