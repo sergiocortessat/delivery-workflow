@@ -474,6 +474,9 @@ function defaultExec(cmd, args, { timeout = 20000, env = process.env, cwd } = {}
   return { status: r.error ? null : r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "", error: r.error?.code ?? null };
 }
 
+// Igual que la fila de verify en docs/SANDBOX.md: el resultado depende de dónde guarde gh su sesión.
+export const GH_EXPECTED = "depende de dónde guarde gh su sesión: si el sandbox no le deja leerla, falla con «gh no autenticado dentro del sandbox»";
+
 const NETWORK_ERROR = /error connecting|dial tcp|proxyconnect|connection refused|no such host|could not resolve|timeout|timed out|network is unreachable|connection reset/i;
 
 function exists(path) {
@@ -532,12 +535,12 @@ export function verifyChecks({ root, home, env = process.env, exec = defaultExec
   }
 
   const gh = exec("gh", ["api", "user", "--jq", ".login"]);
-  if (gh.error === "ENOENT") unverifiable("gh", "gh api user --jq .login", "falla con el token en el llavero", "gh no está instalado.");
+  if (gh.error === "ENOENT") unverifiable("gh", "gh api user --jq .login", GH_EXPECTED, "gh no está instalado.");
   else if (gh.status === 0 && gh.stdout.trim()) {
-    checks.push({ id: "gh", command: "gh api user --jq .login", expected: "falla con el token en el llavero", result: `autenticado como ${gh.stdout.trim()}`, ok: null, note: "gh está autenticado dentro del sandbox: su token le llega por un fichero, una variable de entorno o un llavero que el sandbox deja leer." });
+    checks.push({ id: "gh", command: "gh api user --jq .login", expected: GH_EXPECTED, result: `autenticado como ${gh.stdout.trim()}`, ok: null, note: "gh está autenticado dentro del sandbox: su token le llega por un fichero, una variable de entorno o el almacén de credenciales del sistema, y el sandbox le deja leerlo." });
   } else {
     const network = NETWORK_ERROR.test(gh.stderr);
-    checks.push({ id: "gh", command: "gh api user --jq .login", expected: "falla con el token en el llavero", result: "gh no autenticado dentro del sandbox", ok: true, note: network ? "Además, el error es de red." : undefined });
+    checks.push({ id: "gh", command: "gh api user --jq .login", expected: GH_EXPECTED, result: "gh no autenticado dentro del sandbox", ok: true, note: network ? "Además, el error es de red." : undefined });
   }
 
   const tests = testsState(root);
