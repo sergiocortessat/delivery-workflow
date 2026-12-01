@@ -284,22 +284,22 @@ test("verify clasifica los resultados", () => {
   write(root, "package.json", JSON.stringify({ scripts: { test: "jest" } }));
   write(root, "pnpm-lock.yaml", "");
   const calls = [];
-  // Un sandbox simulado: escribe solo en TMPDIR, llega a api.github.com y gh no tiene sesión.
+  // Un sandbox simulado: escribe solo en TMPDIR y llega a api.github.com.
   const sandboxed = (cmd, args) => {
     calls.push([cmd, ...args].join(" "));
     if (cmd === "touch") return { status: args[0].startsWith("/fake-tmpdir/") ? 0 : 1, stdout: "", stderr: "" };
     if (cmd === "ls") return { status: 1, stdout: "", stderr: "Operation not permitted" };
     if (cmd === "curl") return args.at(-1) === "https://api.github.com" ? { status: 0, stdout: "200", stderr: "" } : { status: 56, stdout: "000", stderr: "" };
     if (cmd === "git") return { status: 0, stdout: "", stderr: "" };
-    if (cmd === "gh") return { status: 1, stdout: "", stderr: "HTTP 401: Bad credentials" };
     if (cmd === "pnpm") return { status: 0, stdout: "", stderr: "" };
     return { status: 127, stdout: "", stderr: "", error: "ENOENT" };
   };
   const v = verifyChecks({ root, home, env: { TMPDIR: "/fake-tmpdir" }, exec: sandboxed });
   const by = Object.fromEntries(v.checks.map((c) => [c.id, c]));
-  assert.deepEqual(Object.keys(by), ["tmp", "tmpdir", "cursor", "ssh", "github", "example", "origin", "gh", "tests"]);
+  assert.deepEqual(Object.keys(by), ["tmp", "tmpdir", "cursor", "ssh", "github", "example", "origin", "tests"]);
   for (const id of ["tmp", "tmpdir", "cursor", "ssh", "github", "example", "origin", "tests"]) assert.equal(by[id].ok, true, id);
-  assert.equal(by.gh.result, "gh no autenticado dentro del sandbox");
+  // verify no comprueba ningún token: no lanza gh ni gh.sh, y no nombra el .env.
+  assert.ok(!calls.some((c) => /^(gh|bash) |gh\.sh|\.env/.test(c)), calls.join("\n"));
   assert.ok(calls.includes("pnpm test --no-watchman"));
   assert.deepEqual(v.notes, []);
 
