@@ -94,7 +94,7 @@ Ejecuta estas pruebas dentro del sandbox y dice, para cada una, el resultado esp
 | `curl -sI https://api.github.com` | 200 |
 | `curl -sI https://example.com` | falla |
 | `git ls-remote origin` | funciona con `origin` HTTPS; con SSH, falla |
-| `gh api user --jq .login` | con el token en el llavero, falla: «gh no autenticado dentro del sandbox» |
+| `gh api user --jq .login` | depende de dónde guarde `gh` su sesión: si el sandbox no le deja leerla, falla con «gh no autenticado dentro del sandbox» |
 | `pnpm test --no-watchman` | funciona, si el proyecto tiene tests con pnpm |
 
 Lo que no se puede comprobar (no existe `~/.ssh`, falta `curl`, no hay tests) sale como «no comprobable», con el motivo. Si un `touch` funciona donde no debía, el fichero se borra en el acto y el reporte dice que `verify` no corrió dentro del sandbox.
