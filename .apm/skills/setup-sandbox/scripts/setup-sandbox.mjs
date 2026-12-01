@@ -378,11 +378,26 @@ export function appendGitignore(text, files) {
   return `${base}${base.endsWith("\n") ? "" : "\n"}\n${block}\n`;
 }
 
-// `git@host:o/r.git` o `ssh://git@host/o/r.git` → https://host/o/r.git.
-export function parseOrigin(url) {
-  if (!url) return { url: null, ssh: false, https: null };
-  const scp = url.match(/^(?:[^@/]+@)([^:/]+):(?!\/)(.+?)(?:\.git)?\/?$/);
-  const ssh = url.match(/^ssh:\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+?)(?:\.git)?\/?$/);
+// Quita las credenciales de una URL con esquema: en http(s), todo el usuario (puede ser un token);
+// en ssh://, solo la contraseña. La forma scp (`git@host:o/r`) no lleva contraseña y queda igual.
+export function redactUrl(url) {
+  if (!url) return url;
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)([^@/]*)@/i, (_, scheme, userinfo) => {
+    if (!/^ssh/i.test(scheme)) return scheme;
+    const user = userinfo.split(":")[0];
+    return user ? `${scheme}${user}@` : scheme;
+  });
+}
+
+// Lo mismo dentro de un texto libre, como un error de git.
+export const redactText = (text) => String(text ?? "").replace(/([a-z][a-z0-9+.-]*:\/\/)[^@\s/]*@/gi, "$1");
+
+// `git@host:o/r.git` o `ssh://git@host/o/r.git` → https://host/o/r.git. La URL que devuelve nunca lleva credenciales.
+export function parseOrigin(raw) {
+  if (!raw) return { url: null, ssh: false, https: null };
+  const url = redactUrl(raw);
+  const scp = raw.match(/^(?:[^@/]+@)([^:/]+):(?!\/)(.+?)(?:\.git)?\/?$/);
+  const ssh = raw.match(/^ssh:\/\/(?:[^@/]+@)?([^/:]+)(?::\d+)?\/(.+?)(?:\.git)?\/?$/);
   const m = scp ?? ssh;
   if (!m) return { url, ssh: false, https: null };
   const host = m[1] === "ssh.github.com" || m[1] === "altssh.gitlab.com" ? m[1].replace(/^(ssh|altssh)\./, "") : m[1];
@@ -468,6 +483,8 @@ export function applyCommand(root, opts, files) {
   const script = rel.startsWith("..") || isAbsolute(rel) ? SCRIPT : rel;
   const args = ["node", JSON.stringify(script), "apply"];
   if (files.some((f) => f.result === "cambiado")) args.push("--overwrite");
+  if (opts.gitignore) args.push("--gitignore");
+  if (opts.originHttps) args.push("--origin-https");
   if (opts.watchman) args.push("--watchman", opts.watchman);
   if (opts.target) args.push("--target", opts.target);
   return args.join(" ");
@@ -521,7 +538,7 @@ export function applyAll({ root, home, tools, opts, env = process.env, watchman 
     const r = git(root, ["remote", "set-url", "origin", origin.https]);
     originResult = r.status === 0
       ? { result: "cambiado", url: origin.https }
-      : { result: "fallido", url: origin.url, error: r.stderr.split("\n")[0], command: `git remote set-url origin ${origin.https}`, note: "Dentro del sandbox .git/config puede estar protegido: lanza el comando en tu terminal." };
+      : { result: "fallido", url: origin.url, error: redactText(r.stderr.split("\n")[0]), command: `git remote set-url origin ${origin.https}`, note: "Dentro del sandbox .git/config puede estar protegido: lanza el comando en tu terminal." };
   }
 
   const tests = testsState(root);

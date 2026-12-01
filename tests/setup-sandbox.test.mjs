@@ -23,6 +23,8 @@ import {
   parseArgs,
   parseOrigin,
   readGlobal,
+  redactText,
+  redactUrl,
   run,
   verifyChecks,
   watchmanState,
@@ -430,4 +432,32 @@ test("rollback: un primer fichero que existía conserva su contenido si falla el
   assert.equal(read(root, ".claude/settings.local.json"), original, "vuelve byte a byte a su contenido original");
   assert.ok(!existsSync(join(root, ".cursor/sandbox.json")));
   assert.deepEqual(leftovers(root), []);
+});
+
+// --- Ninguna salida lleva las credenciales de origin (RNF-05) ---
+
+test("las credenciales de origin no salen en detect, apply ni en la URL propuesta", () => {
+  assert.equal(redactUrl("https://x-access-token:SECRETO@github.com/o/r.git"), "https://github.com/o/r.git");
+  assert.equal(redactUrl("https://SECRETO@github.com/o/r.git"), "https://github.com/o/r.git");
+  assert.equal(redactUrl("ssh://git:SECRETO@github.com/o/r.git"), "ssh://git@github.com/o/r.git");
+  assert.equal(redactUrl("git@github.com:o/r.git"), "git@github.com:o/r.git");
+  assert.equal(parseOrigin("ssh://git:SECRETO@github.com/o/r.git").https, "https://github.com/o/r.git");
+  assert.equal(redactText("fatal: unable to access 'https://u:SECRETO@github.com/o/r.git/'"), "fatal: unable to access 'https://github.com/o/r.git/'");
+
+  for (const origin of ["https://x-access-token:SECRETO@github.com/o/r.git", "ssh://git:SECRETO@github.com/o/r.git"]) {
+    const root = project({ origin });
+    const outputs = [
+      run(["detect", "--root", root, "--home", homeOf(root)], env),
+      run(["apply", "--root", root, "--home", homeOf(root)], env),
+      run(["apply", "--origin-https", "--root", root, "--home", homeOf(root)], env),
+    ];
+    for (const out of outputs) assert.ok(!out.includes("SECRETO"), `${origin}: una salida trae la credencial`);
+  }
+});
+
+test("applyCommand lleva todas las opciones que se pasan a detect", () => {
+  const root = project({ origin: "git@github.com:acme/app.git" });
+  write(root, ".claude/settings.local.json", '{"model":"x"}\n');
+  const d = JSON.parse(run(["detect", "--gitignore", "--origin-https", "--watchman", "doc", "--target", "claude", "--root", root, "--home", homeOf(root)], env));
+  assert.match(d.applyCommand, / apply --overwrite --gitignore --origin-https --watchman doc --target claude$/);
 });
