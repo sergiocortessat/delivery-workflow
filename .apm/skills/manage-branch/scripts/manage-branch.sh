@@ -11,6 +11,11 @@ root=$(git rev-parse --show-toplevel 2>/dev/null) || {
 }
 cd "$root"
 
+export GIT_TERMINAL_PROMPT=0
+if [[ -z "${GIT_SSH_COMMAND:-}" && -z "${GIT_SSH:-}" ]] && ! git config core.sshCommand >/dev/null; then
+  export GIT_SSH_COMMAND="ssh -o BatchMode=yes"
+fi
+
 # Rama base: GIT_WORKFLOW_BASE, staging si existe en origin, o la rama por defecto de origin.
 detect_base() {
   local head candidate
@@ -103,17 +108,17 @@ create_worktree() {
   fi
 
   if git show-ref --verify --quiet "refs/heads/${branch}"; then
-    git worktree add --quiet "$dir" "$branch"
+    git worktree add --quiet -- "$dir" "$branch"
     echo "Worktree ${dir} creado en la rama ${branch}, que ya existía."
   elif git show-ref --verify --quiet "refs/remotes/origin/${branch}"; then
-    git worktree add --quiet --track -b "$branch" "$dir" "origin/${branch}"
+    git worktree add --quiet --track -b "$branch" -- "$dir" "origin/${branch}"
     echo "Worktree ${dir} creado en la rama ${branch}, que ya estaba en origin."
   else
     start=$(start_point)
-    git worktree add --quiet --no-track -b "$branch" "$dir" "$start"
+    git worktree add --quiet --no-track -b "$branch" -- "$dir" "$start"
     echo "Worktree ${dir} creado en la rama ${branch} desde ${start}."
   fi
-  dir=$(cd "$dir" && pwd -P)
+  dir=$(cd -- "$dir" && pwd -P)
 
   # Una entrada que acaba en / es un repositorio anidado, como los worktrees de Claude Code: no se copia.
   while IFS= read -r -d '' entry; do
@@ -130,7 +135,13 @@ create_worktree() {
 
   if [[ -f "${root}/.env" && ! -e "${dir}/.env" ]]; then
     ln -s "${root}/.env" "${dir}/.env"
-    echo ".env: enlazado al de la copia principal."
+    # Git Bash puede copiar el fichero en Windows; evita dejar un token desactualizado.
+    if [[ -L "${dir}/.env" ]]; then
+      echo ".env: enlazado al de la copia principal."
+    else
+      rm -- "${dir}/.env"
+      echo ".env: se leerá desde la copia principal (sin enlace simbólico)."
+    fi
   fi
 
   install=$(install_command "$dir")

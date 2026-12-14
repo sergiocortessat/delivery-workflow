@@ -114,6 +114,79 @@ list_changes() {
   done <<<"$changes"
 }
 
+# Fichero .env del proyecto. En un worktree, el de la copia principal.
+project_env_file() {
+  local file="${root}/.env" common
+  if [[ -f "$file" ]]; then
+    printf '%s' "$file"
+    return
+  fi
+  common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0
+  if [[ "$(basename "$common")" == .git && -f "$(dirname "$common")/.env" ]]; then
+    printf '%s' "$(dirname "$common")/.env"
+  fi
+}
+
+# Valor de NAME en un .env. Vacío si no está. No escribe el valor.
+dotenv_value() {
+  local file=$1 name=$2 line value
+  line=$(grep -E "^[[:space:]]*(export[[:space:]]+)?${name}[[:space:]]*=" "$file" | tail -n 1) || true
+  value=${line#*=}
+  value=${value%$'\r'}
+  value=$(sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' <<<"$value")
+  if [[ "$value" =~ ^\"([^\"]*)\"([[:space:]]+#.*)?$ || "$value" =~ ^\'([^\']*)\'([[:space:]]+#.*)?$ ]]; then
+    value=${BASH_REMATCH[1]}
+  else
+    value=$(sed -E 's/[[:space:]]+#.*$//' <<<"$value")
+  fi
+  printf '%s' "$value"
+}
+
+# Config de usuario de la herramienta activa. No se escribe.
+context7_user_config() {
+  case "$1" in
+    opencode)
+      if [[ -n "${XDG_CONFIG_HOME:-}" ]]; then
+        printf '%s' "${XDG_CONFIG_HOME}/opencode/opencode.json"
+      else
+        printf '%s' "${HOME}/.config/opencode/opencode.json"
+      fi
+      ;;
+    claude) printf '%s' "${HOME}/.claude.json" ;;
+    cursor) printf '%s' "${HOME}/.cursor/mcp.json" ;;
+    codex) printf '%s' "${HOME}/.codex/config.toml" ;;
+  esac
+}
+
+# CONTEXT7_API_KEY con valor en el .env: lo dice, sin el valor.
+context7_key_line() {
+  local file value
+  file=$(project_env_file) || true
+  [[ -n "$file" ]] || return 0
+  value=$(dotenv_value "$file" CONTEXT7_API_KEY)
+  [[ -n "$value" ]] || return 0
+  echo "Context7: CONTEXT7_API_KEY está en el .env. Cárgalo antes de abrir el editor para que el servidor local la use."
+}
+
+# Servidor remoto heredado en la config de usuario de la herramienta activa. Solo lee.
+context7_remote_line() {
+  local tool=$1 file rel
+  [[ -n "$tool" ]] || return 0
+  case "$tool" in
+    opencode|claude|cursor|codex) ;;
+    *) return 0 ;;
+  esac
+  file=$(context7_user_config "$tool") || return 0
+  [[ -n "$file" && -f "$file" ]] || return 0
+  grep -qF 'https://mcp.context7.com/mcp' "$file" || return 0
+  if [[ "$file" == "${HOME}/"* ]]; then
+    rel="~/${file#"${HOME}/"}"
+  else
+    rel=$file
+  fi
+  echo "Context7 remoto: ${rel} todavía declara https://mcp.context7.com/mcp. El proyecto usa el local que instala apm. Si quieres quitar el viejo, hazlo a mano."
+}
+
 branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || git rev-parse --short HEAD)
 
 echo "Repositorio: ${root}"
@@ -273,6 +346,8 @@ elif [[ "$forge" == github ]]; then
   fi
 fi
 
+context7_key_line
+
 if ! command -v node >/dev/null 2>&1; then
   echo "Node: no instalado. Hace falta Node 24 o superior."
 else
@@ -284,7 +359,14 @@ else
   fi
 fi
 
-if command -v opencode >/dev/null 2>&1; then
+export GIT_WORKFLOW_SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+active_tool=""
+detect_tool_script="$(dirname "${BASH_SOURCE[0]}")/../../configure-models/scripts/detect-active-tool.mjs"
+if command -v node >/dev/null 2>&1 && [[ -f "$detect_tool_script" ]]; then
+  active_tool=$(node "$detect_tool_script" --root "$root" 2>/dev/null) || active_tool=""
+fi
+
+if [[ "$active_tool" == opencode ]] && command -v opencode >/dev/null 2>&1; then
   if opencode_raw=$(opencode --version 2>/dev/null) &&
     [[ "$opencode_raw" =~ ([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
     opencode_version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
@@ -302,9 +384,15 @@ fi
 models_script="$(dirname "${BASH_SOURCE[0]}")/../../configure-models/scripts/configure-models.mjs"
 models=""
 if [[ -f "$models_script" ]] && command -v node >/dev/null 2>&1; then
-  models=$(node "$models_script" status 2>/dev/null) || models=""
+  if [[ -n "$active_tool" ]]; then
+    models=$(node "$models_script" status --target "$active_tool" 2>/dev/null) || models=""
+  else
+    models=$(node "$models_script" status 2>/dev/null) || models=""
+  fi
 fi
 echo "Modelos: ${models:-no se pudo comprobar (falta Node o la skill configure-models)}"
+
+context7_remote_line "$active_tool"
 
 if upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null); then
   counts=$(git rev-list --left-right --count "HEAD...${upstream}")

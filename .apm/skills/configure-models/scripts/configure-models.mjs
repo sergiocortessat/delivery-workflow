@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { detectActiveTool } from "./detect-active-tool.mjs";
 
 const execFile = promisify(execFileCb);
 
@@ -543,6 +544,70 @@ export function stripSkills(text) {
   return [lines[0], ...front, ...lines.slice(end)].join(eol);
 }
 
+// Pone (tools = lista) o quita (tools = null) la línea `disallowedTools` del frontmatter, justo antes del cierre.
+// Aplicarlo dos veces no cambia nada.
+export function setDisallowedToolsMd(text, tools) {
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const end = frontmatterBounds(lines);
+  const body = lines.slice(1, end).filter((l) => !/^disallowedTools:(?:\s|$)/.test(l));
+  if (tools?.length) body.push(`disallowedTools: ${tools.join(", ")}`);
+  return [lines[0], ...body, ...lines.slice(end)].join(eol);
+}
+
+// Herramientas candidatas a bloquear en ese agente, o null si la herramienta no restringe ninguna.
+export function disallowedToolsFor(profiles, tool, agent) {
+  const config = profiles.tools[tool].disallowedTools;
+  return config?.agents.includes(agent) ? config.tools : null;
+}
+
+// Candidatas que el texto nombra como herramienta: la palabra entera, con sus mayúsculas, y sin «:» detrás,
+// para que una etiqueta como `Task: TASK-01` no cuente.
+export function namedTools(text, candidates) {
+  return candidates.filter((name) => new RegExp(`(?<![\\w.$/-])${name}(?![\\w:-])`).test(text));
+}
+
+// Skills que el frontmatter precarga en la lista `skills:`.
+export function preloadedSkills(text) {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const end = frontmatterBounds(lines);
+  const start = lines.findIndex((l, i) => i < end && /^skills:\s*$/.test(l));
+  if (start === -1) return [];
+  const skills = [];
+  for (let i = start + 1; i < end && /^\s*-\s+/.test(lines[i]); i++) skills.push(lines[i].replace(/^\s*-\s+/, "").trim());
+  return skills;
+}
+
+// Las candidatas que el agente no usa: se quitan las que nombra su cuerpo o el SKILL.md de una skill que precarga.
+// Así, si un agente empieza a usar una herramienta de la lista, el siguiente `apply` deja de bloquearla.
+export function toolsToBlock({ profiles, root, tool, text, candidates }) {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const body = lines.slice(frontmatterBounds(lines) + 1).join("\n");
+  const skillsDir = profiles.tools[tool].skillsDir;
+  const skills = skillsDir
+    ? preloadedSkills(text)
+        .map((skill) => join(root, skillsDir, skill, "SKILL.md"))
+        .filter((file) => existsSync(file))
+        .map((file) => readFileSync(file, "utf8"))
+    : [];
+  const used = new Set(namedTools([body, ...skills].join("\n"), candidates));
+  return candidates.filter((name) => !used.has(name));
+}
+
+// Agentes del ciclo cuya línea `disallowedTools` falta o no es la que escribiría `apply`, por ejemplo tras
+// `apm install` o `apm update`, que regeneran el archivo sin ella.
+export function agentsWithStaleDisallowedTools({ profiles, root, tool }) {
+  return (profiles.tools[tool].disallowedTools?.agents ?? []).filter((agent) => {
+    try {
+      const text = readFileSync(agentPath(profiles, root, tool, agent), "utf8");
+      const candidates = disallowedToolsFor(profiles, tool, agent);
+      return setDisallowedToolsMd(text, toolsToBlock({ profiles, root, tool, text, candidates })) !== text;
+    } catch {
+      return false;
+    }
+  });
+}
+
 // Agentes del paquete que aún llevan `skills:` en una herramienta que hay que limpiar.
 export function agentsWithSkills({ profiles, root, tool }) {
   if (!profiles.tools[tool].stripSkills) return [];
@@ -606,7 +671,11 @@ export function writeState(dir, state) {
 // --- Qué se aplica ---
 
 // Guardado válido: sigue en la lista actual. Si no se pudo detectar, se confía: pudo escribirse a mano.
-export function planChoices({ profiles, tool, detection, saved: stored, manual = [], overrides = {}, provider = null, transfers = {} }) {
+export function planChoices({ profiles, tool, detection, saved: stored, manual = [], overrides: allOverrides = {}, provider = null, transfers = {}, savedSkills = {} }) {
+  // `--set` también vale para el orquestador (`delivery-workflow=modelo|inherit`); el resto son agentes.
+  const isSkill = (name) => name in (profiles.skills ?? {});
+  const overrides = Object.fromEntries(Object.entries(allOverrides).filter(([name]) => !isSkill(name)));
+  const skillOverrides = Object.fromEntries(Object.entries(allOverrides).filter(([name]) => isSkill(name)));
   // Al elegir otro proveedor, lo guardado de los demás deja de valer; lo escrito a mano se mantiene.
   const saved = stored && provider
     ? Object.fromEntries(Object.entries(stored).filter(([agent, model]) => model === null || manual.includes(agent) || providerOf(model) === provider))
@@ -702,7 +771,62 @@ export function planChoices({ profiles, tool, detection, saved: stored, manual =
   const efforts = Object.fromEntries(
     Object.entries(profiles.agents).map(([agent, { tier }]) => [agent, choices[agent] === null ? null : effortOf(profiles, tool, tier)?.level ?? null]),
   );
-  return { choices, source, notes, awaiting, efforts };
+  for (const [skill, raw] of Object.entries(skillOverrides)) {
+    const model = normalizeChoice(raw, tool);
+    if (model !== null && blocked(model)) {
+      throw new ConfigureModelsError(`«${model}» (${skill}): falta la base de transferencia de su proveedor «${providerFor(profiles, tool, model)}» (RGPD cap. V).`, 2);
+    }
+  }
+  const skills = planSkills({ profiles, tool, choices, pool, saved: savedSkills, overrides: skillOverrides });
+  // Sin ningún modelo ya lo dice la nota «Ningún agente lleva modelo».
+  if (Object.values(skills).some((s) => s.held) && Object.values(choices).some((m) => m !== null)) {
+    notes.push(
+      Object.values(skills).some((s) => s.where === "chat")
+        ? "Algún agente no lleva modelo: si eliges en el chat el modelo propuesto para el orquestador, ese agente también lo usará."
+        : "El orquestador sigue con el modelo del chat: algún agente no lleva modelo y heredaría el del orquestador.",
+    );
+  }
+  return { choices, source, notes, awaiting, efforts, skills };
+}
+
+// El modelo propuesto para el orquestador (la skill delivery-workflow). La persona lo ve en la tabla y decide con
+// `--set delivery-workflow=modelo|inherit`; lo que elige se guarda. Claude Code lo escribe en la skill
+// (`where: "skill"`); las demás herramientas lo dejan como recomendación para el chat (`where: "chat"`).
+// En la skill, si algún agente hereda, no se escribe: ese agente heredaría el modelo rápido del orquestador.
+export function planSkills({ profiles, tool, choices, pool, saved = {}, overrides = {} }) {
+  const where = profiles.tools[tool]?.skillsDir ? "skill" : "chat";
+  const everyAgent = Object.values(choices).every((m) => m !== null);
+  return Object.fromEntries(
+    Object.entries(profiles.skills ?? {}).map(([skill, { tier, effort }]) => {
+      const [chosen, source] =
+        skill in overrides
+          ? [normalizeChoice(overrides[skill], tool), "manual"]
+          : skill in saved
+            ? [saved[skill], "guardado"]
+            : [resolveModel(profiles, tool, tier, pool), "propuesta"];
+      const model = everyAgent || where === "chat" ? chosen : null;
+      const level = model && effortKey(profiles, tool) ? effort ?? effortOf(profiles, tool, tier)?.level ?? null : null;
+      return [skill, { model, effort: level, chosen, source, where, held: !everyAgent && chosen !== null }];
+    }),
+  );
+}
+
+export function skillPath(profiles, root, tool, skill) {
+  return join(root, profiles.tools[tool].skillsDir, skill, "SKILL.md");
+}
+
+// Escribe o quita el modelo de cada skill que orquesta. Una skill que falta se salta.
+export function applyToSkills({ profiles, root, tool, skills }) {
+  return Object.entries(skills).map(([skill, { model, effort, where = "skill" }]) => {
+    if (where === "chat") return { skill, model, effort, file: null, result: "en el chat" };
+    const file = skillPath(profiles, root, tool, skill);
+    if (!existsSync(file)) return { skill, model, effort, file, result: "ausente" };
+    const before = readFileSync(file, "utf8");
+    const after = setModelMd(before, model, effort);
+    if (after === before) return { skill, model, effort, file, result: "igual" };
+    writeFileSync(file, after);
+    return { skill, model, effort, file, result: "cambiado" };
+  });
 }
 
 export function agentPath(profiles, root, tool, agent) {
@@ -712,7 +836,8 @@ export function agentPath(profiles, root, tool, agent) {
 
 // Escribe las elecciones en los archivos. Un agente que falta se salta y se dice.
 // `efforts` va por agente; sin él, o sin valor, la línea de esfuerzo se quita. Si la herramienta no lo acepta, no se toca.
-export function applyToFiles({ profiles, root, tool, choices, efforts = {}, strip = false }) {
+// Con `restrict`, los agentes que la herramienta restringe llevan `disallowedTools`; sin él, la línea se quita.
+export function applyToFiles({ profiles, root, tool, choices, efforts = {}, strip = false, restrict = false }) {
   const accepts = effortKey(profiles, tool) !== null;
   return Object.entries(choices).map(([agent, model]) => {
     const effort = accepts ? efforts[agent] ?? null : null;
@@ -720,7 +845,9 @@ export function applyToFiles({ profiles, root, tool, choices, efforts = {}, stri
     if (!existsSync(file)) return { agent, model, effort, file, result: "ausente" };
     const before = readFileSync(file, "utf8");
     const withModel = setModel(before, model, profiles.tools[tool].extension, accepts ? effort : undefined);
-    const after = strip && profiles.tools[tool].stripSkills ? stripSkills(withModel) : withModel;
+    const stripped = strip && profiles.tools[tool].stripSkills ? stripSkills(withModel) : withModel;
+    const blocked = disallowedToolsFor(profiles, tool, agent);
+    const after = blocked ? setDisallowedToolsMd(stripped, restrict ? toolsToBlock({ profiles, root, tool, text: stripped, candidates: blocked }) : null) : stripped;
     if (after === before) return { agent, model, effort, file, result: "igual" };
     writeFileSync(file, after);
     return { agent, model, effort, file, result: "cambiado" };
@@ -774,7 +901,7 @@ export const USAGE = [
   "  reset                  Quita la línea model de los agentes y borra lo guardado.",
   "  review-models          Dice los modelos de los agentes de la revisión y si son distintos. Pide --target.",
   "  status                 Una línea para check-status.",
-  "Opciones: --yes|-y  --target opencode|cursor|claude|codex  --provider nombre (solo opencode)  --set agente=modelo (inherit = sin modelo)  --basis BASE --source URL (declara la base de transferencia del proveedor, solo en apply)  --models id1,id2,... (lista de modelos si la herramienta no la da)  --root RUTA",
+  "Opciones: --yes|-y  --target opencode|cursor|claude|codex  --provider nombre (solo opencode)  --set agente=modelo (inherit = sin modelo; también delivery-workflow=modelo para el orquestador)  --basis BASE --source URL (declara la base de transferencia del proveedor, solo en apply)  --models id1,id2,... (lista de modelos si la herramienta no la da)  --root RUTA",
 ].join("\n");
 
 async function resolveRoot(opts) {
@@ -795,7 +922,7 @@ function selectTools(opts, profiles, root) {
 export async function run(argv, { run: runner, profiles = loadProfiles() } = {}) {
   const opts = parseArgs(argv);
   const root = await resolveRoot(opts);
-  if (opts.command === "status") return statusLine({ profiles, root });
+  if (opts.command === "status") return statusLine({ profiles, root, tool: opts.target || undefined });
   if (!["detect", "apply", "reset", "review-models"].includes(opts.command)) throw new ConfigureModelsError(USAGE, 2);
   if (opts.command === "review-models") {
     if (!opts.target) throw new ConfigureModelsError("review-models pide --target opencode|cursor|claude|codex: la herramienta en la que se revisa.", 2);
@@ -857,7 +984,7 @@ export async function detectWithSaved({ profiles, root, tools, runner, models, p
     const saved = state.tools[d.tool]?.agents ?? null;
     const manual = state.tools[d.tool]?.manual ?? [];
     const records = state.transfers?.[d.tool] ?? {};
-    const { choices, source, notes, efforts } = planChoices({ profiles, tool: d.tool, detection: { ...d, proposalModels, ask }, saved, manual, provider: provider && profiles.tools[d.tool].providers ? provider : null, transfers: records });
+    const { choices, source, notes, efforts, skills } = planChoices({ profiles, tool: d.tool, detection: { ...d, proposalModels, ask }, saved, manual, provider: provider && profiles.tools[d.tool].providers ? provider : null, transfers: records, savedSkills: state.tools[d.tool]?.skills ?? {} });
     const who = profiles.tools[d.tool].providers ? (d.provider ?? null) : (profiles.tools[d.tool].vendor ?? null);
     return {
       ...d,
@@ -874,6 +1001,7 @@ export async function detectWithSaved({ profiles, root, tools, runner, models, p
         effort: efforts[p.agent],
         effortWhy: efforts[p.agent] ? profiles.efforts.levels[p.tier].why : null,
       })),
+      ...(Object.keys(skills).length ? { skills: Object.entries(skills).map(([skill, { model, effort, source, where }]) => ({ skill, model, effort, source, where, why: profiles.skills[skill].why })) } : {}),
     };
   });
 }
@@ -889,9 +1017,12 @@ async function applyOne({ profiles, root, tool, state, opts, runner }) {
     if (!who) throw new ConfigureModelsError("--basis pide saber de qué proveedor: añade --provider nombre.", 2);
     records[who] = { basis: opts.basis, ...(opts.source ? { source: opts.source } : {}), date: new Date().toISOString().slice(0, 10) };
   }
-  const { choices, source, notes, awaiting, efforts } = planChoices({ profiles, tool, detection, saved, manual: wasManual, overrides: opts.set, provider, transfers: records });
+  const { choices, source, notes, awaiting, efforts, skills } = planChoices({ profiles, tool, detection, saved, manual: wasManual, overrides: opts.set, provider, transfers: records, savedSkills: state.tools[tool]?.skills ?? {} });
+  // La elección de la persona sobre el orquestador se guarda; la propuesta, no.
+  const chosenSkills = Object.fromEntries(Object.entries(skills).filter(([, s]) => s.source !== "propuesta").map(([skill, s]) => [skill, s.chosen]));
   const stripped = agentsWithSkills({ profiles, root, tool });
-  const files = applyToFiles({ profiles, root, tool, choices, efforts, strip: true });
+  const files = applyToFiles({ profiles, root, tool, choices, efforts, strip: true, restrict: true });
+  const skillFiles = applyToSkills({ profiles, root, tool, skills });
   if (stripped.length) notes.push(`Se ha quitado «skills:» de ${stripped.length} agentes de ${profiles.tools[tool].name}: cada uno carga sus skills al usarlas.`);
   // Sin modelo propuesto no se guarda nada: «no había qué proponer» no es «elegí heredar» (eso es --set x=inherit).
   const keep = Object.keys(choices).filter((a) => choices[a] !== null || !["propuesta", "reemplazado"].includes(source[a]));
@@ -906,6 +1037,7 @@ async function applyOne({ profiles, root, tool, state, opts, runner }) {
       manual: keep.filter((a) => choices[a] !== null && (source[a] === "manual" || (source[a] === "guardado" && wasManual.includes(a)))),
       // Si esta vez no se pudo detectar, se conserva el proveedor elegido antes.
       ...(detection.provider ?? state.tools[tool]?.provider ? { provider: detection.provider ?? state.tools[tool].provider } : {}),
+      ...(Object.keys(chosenSkills).length ? { skills: chosenSkills } : {}),
     };
   }
   for (const f of files) if (f.result === "ausente") notes.push(`Falta el archivo de ${f.agent}: ejecuta apm install.`);
@@ -927,6 +1059,7 @@ async function applyOne({ profiles, root, tool, state, opts, runner }) {
       source: source[f.agent],
       result: f.result,
     })),
+    ...(skillFiles.length ? { skills: skillFiles.map(({ skill, model, effort, result }) => ({ skill, model, effort, why: profiles.skills[skill].why, source: skills[skill].source, where: skills[skill].where, result })) } : {}),
     notes,
   };
 }
@@ -934,11 +1067,15 @@ async function applyOne({ profiles, root, tool, state, opts, runner }) {
 async function resetOne({ profiles, root, tool, state }) {
   const choices = Object.fromEntries(Object.keys(profiles.agents).map((a) => [a, null]));
   const files = applyToFiles({ profiles, root, tool, choices });
+  const skillFiles = profiles.tools[tool].skillsDir
+    ? applyToSkills({ profiles, root, tool, skills: Object.fromEntries(Object.keys(profiles.skills ?? {}).map((s) => [s, { model: null, effort: null }])) })
+    : [];
   delete state.tools[tool];
   return {
     tool,
     name: profiles.tools[tool].name,
     agents: files.map((f) => ({ agent: f.agent, result: f.result })),
+    ...(skillFiles.length ? { skills: skillFiles.map(({ skill, result }) => ({ skill, result })) } : {}),
     notes: ["Los agentes vuelven a heredar el modelo del chat."],
   };
 }
@@ -979,9 +1116,20 @@ export function providersWithoutBasis({ profiles, root, tools, transfers, state 
   return [...found].sort();
 }
 
-export function statusLine({ profiles, root }) {
-  const tools = toolsPresent(profiles, root);
-  if (tools.length === 0) return "sin configurar (no hay carpeta de agentes en este proyecto; ejecuta apm install)";
+export function statusLine({ profiles, root, tool: activeOnly, env = process.env, skillDir = env.GIT_WORKFLOW_SKILL_DIR } = {}) {
+  let tools;
+  if (activeOnly) {
+    if (!profiles.tools[activeOnly]) return `no se pudo detectar la herramienta activa (herramienta desconocida: «${activeOnly}»)`;
+    tools = [activeOnly];
+  } else {
+    const detected = detectActiveTool({ root, env, skillDir });
+    if (detected.error) return `no se pudo detectar la herramienta activa (${detected.error})`;
+    tools = [detected.tool];
+  }
+  if (!existsSync(join(root, profiles.tools[tools[0]].agentsDir))) {
+    const who = profiles.tools[tools[0]].name;
+    return `sin configurar (no hay carpeta de agentes de ${who}; ejecuta apm install --target ${tools[0]})`;
+  }
   let dir;
   try {
     dir = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -990,7 +1138,12 @@ export function statusLine({ profiles, root }) {
   }
   const state = readState(dir);
   const pending = tools.filter((tool) => agentsWithSkills({ profiles, root, tool }).length > 0);
-  const pendingNote = pending.length ? `los agentes de ${pending.map((t) => profiles.tools[t].name).join(", ")} aún llevan «skills:»` : null;
+  const unrestricted = tools.filter((tool) => agentsWithStaleDisallowedTools({ profiles, root, tool }).length > 0);
+  const notes = [
+    ...(pending.length ? [`los agentes de ${pending.map((t) => profiles.tools[t].name).join(", ")} aún llevan «skills:»`] : []),
+    ...(unrestricted.length ? [`los agentes del ciclo de ${unrestricted.map((t) => profiles.tools[t].name).join(", ")} no llevan al día «disallowedTools:»`] : []),
+  ];
+  const pendingNote = notes.length ? notes.join("; ") : null;
   const parts = [];
   let allOk = true;
   let any = false;

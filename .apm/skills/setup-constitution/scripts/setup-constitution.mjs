@@ -16,6 +16,38 @@ export class SetupConstitutionError extends Error {
 
 export const CONTEXT7_START = "<!-- delivery-workflow:context7 -->";
 export const CONTEXT7_END = "<!-- /delivery-workflow:context7 -->";
+// Los mismos delimitadores que declara setup-docs-rag: la skill es autocontenida y no los importa.
+export const PRECEDENCE_START = "<!-- delivery-workflow:docs-precedencia -->";
+export const PRECEDENCE_END = "<!-- /delivery-workflow:docs-precedencia -->";
+
+// Un nombre de librería acaba en una regla de Markdown: nada de espacios, comillas ni acentos graves.
+const LIB_SHAPE = /^[@A-Za-z0-9][A-Za-z0-9._\-/@]*$/;
+
+export function parseLibs(value) {
+  const libs = [];
+  for (const raw of String(value ?? "").split(",")) {
+    const lib = raw.trim();
+    if (lib === "") continue;
+    if (!LIB_SHAPE.test(lib)) throw new SetupConstitutionError(`Librería no válida: «${lib}». Sin espacios ni comillas.`, 2);
+    if (!libs.includes(lib)) libs.push(lib);
+  }
+  return libs;
+}
+
+// El mismo bloque que escribía setup-context7. El de precedencia de docs-rag usa otros delimitadores.
+export function context7Block(libs) {
+  return [
+    CONTEXT7_START,
+    "## Context7",
+    "",
+    "Antes de escribir código o configuración con estas librerías, consulta su documentación actual con Context7 (use context7) y respeta la versión que usa el proyecto:",
+    "",
+    ...libs.map((l) => `- ${l}`),
+    "",
+    "Context7 envía el nombre de la librería y la pregunta a un servicio de terceros: no incluyas secretos, datos personales ni código privado en una consulta.",
+    CONTEXT7_END,
+  ].join("\n");
+}
 
 // --- Ficheros del proyecto (copiados de setup-compliance: la skill es autocontenida) ---
 
@@ -170,12 +202,28 @@ export function readIfExists(path) {
   }
 }
 
-export function stripContext7(text) {
-  const start = text.indexOf(CONTEXT7_START);
-  const end = start === -1 ? -1 : text.indexOf(CONTEXT7_END, start);
-  if (end === -1) return { rest: text, block: null };
-  const stop = end + CONTEXT7_END.length;
-  return { rest: text.slice(0, start) + text.slice(stop), block: text.slice(start, stop) };
+// Primer bloque completo entre los delimitadores. Sin cierre no hay bloque: el texto queda entero.
+export function stripBlock(text, start, end) {
+  const from = text.indexOf(start);
+  const to = from === -1 ? -1 : text.indexOf(end, from);
+  if (to === -1) return { rest: text, block: null };
+  const stop = to + end.length;
+  return { rest: text.slice(0, from) + text.slice(stop), block: text.slice(from, stop) };
+}
+
+export const stripContext7 = (text) => stripBlock(text, CONTEXT7_START, CONTEXT7_END);
+
+// Quita el bloque de Context7 y después el de precedencia de docs-rag.
+export function stripManagedBlocks(text) {
+  const c7 = stripContext7(text);
+  const prec = stripBlock(c7.rest, PRECEDENCE_START, PRECEDENCE_END);
+  return { rest: prec.rest, context7: c7.block, precedence: prec.block };
+}
+
+// Contenido, bloque de precedencia y bloque de Context7, en ese orden y sin los que sean null.
+export function appendBlocks(head, { precedence = null, context7 = null } = {}) {
+  const parts = [head.trimEnd(), precedence, context7].filter((p) => p !== null && p !== "");
+  return `${parts.join("\n\n")}\n`;
 }
 
 export const hasAgentsImport = (text) => text.replace(/\r/g, "").split("\n").some((l) => l.trim() === "@AGENTS.md");
@@ -193,7 +241,8 @@ export function detectReport({ root }) {
   const constitution = readIfExists(join(root, "docs", "CONSTITUTION.md"));
   const agents = readIfExists(join(root, "AGENTS.md"));
   const claude = readIfExists(join(root, "CLAUDE.md"));
-  const agentsParts = agents === null ? null : stripContext7(agents);
+  const agentsParts = agents === null ? null : stripManagedBlocks(agents);
+  const claudeParts = claude === null ? null : stripManagedBlocks(claude);
   const files = listProjectFiles(root);
   return {
     files: {
@@ -201,9 +250,9 @@ export function detectReport({ root }) {
       agents: {
         file: "AGENTS.md",
         state: agents === null || agentsParts.rest.trim() === "" ? "ausente" : "existe",
-        context7: agentsParts !== null && agentsParts.block !== null,
+        context7: agentsParts !== null && agentsParts.context7 !== null,
       },
-      claude: { file: "CLAUDE.md", state: claude === null ? "ausente" : "existe", importsAgents: claude !== null && hasAgentsImport(claude) },
+      claude: { file: "CLAUDE.md", state: claude === null || claudeParts.rest.trim() === "" ? "ausente" : "existe", importsAgents: claude !== null && hasAgentsImport(claude) },
     },
     manifests: readManifests(root, files),
     docs: DOC_CANDIDATES.filter((d) => existsSync(join(root, d))),
@@ -461,17 +510,19 @@ export function validateContent({ root, doc, body }) {
   return problems;
 }
 
-function writeClaude(root) {
+function writeClaude(root, libs = []) {
   const { file } = DOCS.claude;
   if (!existsSync(join(root, ".claude", "agents"))) return "omitido";
   const agents = readIfExists(join(root, "AGENTS.md"));
-  if (agents === null || stripContext7(agents).rest.trim() === "") {
-    throw new SetupConstitutionError("AGENTS.md falta o solo tiene el bloque de Context7: créalo antes que CLAUDE.md.", 2);
+  if (agents === null || stripManagedBlocks(agents).rest.trim() === "") {
+    throw new SetupConstitutionError("AGENTS.md falta o solo tiene bloques delimitados (Context7, precedencia de docs-rag): créalo antes que CLAUDE.md.", 2);
   }
   const path = join(root, file);
   const current = readIfExists(path);
-  if (current === null) {
-    writeAtomic(root, path, "@AGENTS.md\n");
+  const parts = current === null ? null : stripManagedBlocks(current);
+  if (current === null || parts.rest.trim() === "") {
+    const context7 = parts?.context7 ?? (libs.length ? context7Block(libs) : null);
+    writeAtomic(root, path, appendBlocks("@AGENTS.md", { precedence: parts?.precedence ?? null, context7 }));
     return "creado";
   }
   if (hasAgentsImport(current)) return "conservado";
@@ -480,17 +531,20 @@ function writeClaude(root) {
   return "actualizado";
 }
 
-export function writeDoc({ root, doc, body }) {
+export function writeDoc({ root, doc, body, libs = [] }) {
   if (!Object.hasOwn(DOCS, doc)) throw new SetupConstitutionError(`--doc tiene que ser uno de: ${Object.keys(DOCS).join(", ")}.`, 2);
   const { file } = DOCS[doc];
-  if (doc === "claude") return { doc, file, result: writeClaude(root) };
+  if (doc === "claude") return { doc, file, result: writeClaude(root, libs) };
   const path = join(root, file);
   const current = readIfExists(path);
-  const parts = current === null ? null : stripContext7(current);
+  const parts = current === null ? null : stripManagedBlocks(current);
   if (current !== null && (doc === "constitution" || parts.rest.trim() !== "")) return { doc, file, result: "conservado" };
   const problems = validateContent({ root, doc, body });
   if (problems.length) throw new SetupConstitutionError(`${file} rechazado:\n${problems.map((p) => `- ${p}`).join("\n")}`, 2);
-  const text = parts?.block ? `${body.trimEnd()}\n\n${parts.block}\n` : withNewline(body);
+  // Un bloque que ya estaba se reengancha tal cual. --libs solo crea el bloque si el fichero no lo tenía.
+  const context7 = parts?.context7 ?? (doc === "agents" && libs.length ? context7Block(libs) : null);
+  const precedence = parts?.precedence ?? null;
+  const text = context7 || precedence ? appendBlocks(body, { precedence, context7 }) : withNewline(body);
   writeAtomic(root, path, text);
   return { doc, file, result: "creado" };
 }
@@ -502,15 +556,15 @@ export const USAGE = [
   "  detect                                          Estado de los ficheros, manifiestos, documentos y herramientas (JSON). No escribe nada.",
   "  write --doc constitution|agents --from FICHERO  Crea el documento si falta.",
   "  write --doc claude                              Crea CLAUDE.md con @AGENTS.md, o añade la línea, si Claude Code está instalado.",
-  "Opciones: --root RUTA",
+  "Opciones: --root RUTA   --libs a,b,c (con write de agents o claude, crea el bloque Context7 cuando crea el fichero y no lo traía)",
 ].join("\n");
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
-  const opts = { command, root: null, doc: null, from: null };
+  const opts = { command, root: null, doc: null, from: null, libs: null };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
-    if (a === "--root" || a === "--doc" || a === "--from") {
+    if (a === "--root" || a === "--doc" || a === "--from" || a === "--libs") {
       const value = rest[++i];
       if (value === undefined || value === "" || value.startsWith("--")) throw new SetupConstitutionError(`${a} necesita un valor.`, 2);
       opts[a.slice(2)] = value;
@@ -537,6 +591,7 @@ export function run(argv) {
   if (!opts.doc || !Object.hasOwn(DOCS, opts.doc)) {
     throw new SetupConstitutionError(`Falta --doc con uno de: ${Object.keys(DOCS).join(", ")}.`, 2);
   }
+  const libs = opts.libs === null ? [] : parseLibs(opts.libs);
   let body = "";
   if (opts.doc !== "claude") {
     if (!opts.from) throw new SetupConstitutionError("Falta --from con el fichero que trae el contenido.", 2);
@@ -544,7 +599,7 @@ export function run(argv) {
     if (text === null) throw new SetupConstitutionError(`No existe el fichero ${opts.from}.`, 2);
     body = text.replace(/\r/g, "");
   }
-  return JSON.stringify(writeDoc({ root, doc: opts.doc, body }), null, 2);
+  return JSON.stringify(writeDoc({ root, doc: opts.doc, body, libs }), null, 2);
 }
 
 if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) {

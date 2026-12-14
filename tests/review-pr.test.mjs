@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  REJECT_HEADING, formatStatus, githubForge, gitlabForge, logExcerpt, overallState, parsePullUrl, projectOf, run,
+  REJECT_HEADING, ReviewError, formatStatus, ghRunner, githubForge, gitlabForge, logExcerpt, overallState, parsePullUrl,
+  projectOf, run,
 } from "../.apm/skills/review-pr/scripts/review-pr.mjs";
 import { createClient } from "../.apm/skills/review-pr/scripts/gitlab.mjs";
 import { run as issueSpec, screenNotes } from "../.apm/skills/issue-spec/scripts/issue-spec.mjs";
@@ -512,7 +513,7 @@ test("Escenario 6: en simple mode una pull request con solo advertencias no tien
 
 test("el paquete trae la skill sin la plantilla de la GitHub Action", () => {
   const text = readFileSync(join(skill, "SKILL.md"), "utf8");
-  assert.match(text, /^---\nname: review-pr\n/);
+  assert.match(text, /^---\r?\nname: review-pr\r?\n/);
   assert.ok(!existsSync(join(skill, "assets/review.yml")));
   for (const expected of ["/review-pr", "punto por punto", "persona junior", "Mode: team", "Mode: simple", "delivery-workflow"]) {
     assert.ok(text.includes(expected), expected);
@@ -621,17 +622,27 @@ test("review_pr_pasa_una_ruta_por_agente", () => {
   inOrder(agents, [
     "review-models --target",
     "diff N --sha COMMIT --files",
-    "`review-pr-<N>-<commit>`",
+    "`review-pr-<N>-<commit>-<único>`",
     "Lanza un `pr-reviewer` y un `pr-second-reviewer`",
     "lanza un `pr-judge`",
   ], "carpeta antes de lanzar a nadie, revisores antes del juez");
-  assert.match(agents, /`review-pr-<N>-<commit>` dentro de la carpeta temporal del sistema, fuera del repositorio/);
-  assert.match(agents, /Borra de ella `pr-reviewer\.md`, `pr-second-reviewer\.md` y `pr-judge\.md`/);
+  assert.match(agents, /`review-pr-<N>-<commit>-<único>` dentro de la carpeta temporal del sistema, fuera del repositorio/);
+  assert.match(agents, /create-report-dir\.mjs/);
   assert.match(agents, /`Reporte: <carpeta>\/<agente>\.md`/);
   assert.match(agents, /su `Reporte:` y las rutas de los revisores en las líneas `Reporte pr-reviewer:` y `Reporte pr-second-reviewer:`/);
   assert.match(agents, /No copies los reportes al encargo/);
   assert.match(agents, /no se publican en el forge ni se copian al repositorio/);
   assert.doesNotMatch(agents, /los dos reportes completos, sin resumirlos/);
+});
+
+test("review_pr_aisla_informes_del_mismo_commit", () => {
+  const command = join(skill, "scripts/create-report-dir.mjs");
+  const first = execFileSync(process.execPath, [command, "3", SHA], { encoding: "utf8" }).trim();
+  const second = execFileSync(process.execPath, [command, "3", SHA], { encoding: "utf8" }).trim();
+  assert.notEqual(first, second);
+  writeFileSync(join(first, "pr-reviewer.md"), "primera revisión");
+  assert.equal(readFileSync(join(first, "pr-reviewer.md"), "utf8"), "primera revisión");
+  assert.ok(existsSync(second));
 });
 
 test("review_pr_lee_un_problema_cada_vez", () => {
@@ -744,5 +755,16 @@ test("GitLab: cada punto es un hilo con posición en la línea y el resumen es u
   assert.deepEqual(written[0].body.position, {
     position_type: "text", base_sha: "b".repeat(40), start_sha: "c".repeat(40), head_sha: SHA,
     old_path: "src/a.js", new_path: "src/a.js", new_line: 12,
+  });
+});
+
+test("gh que no responde acaba con un error de tiempo agotado", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "review-pr-gh-"));
+  const script = join(dir, "gh.sh");
+  writeFileSync(script, "sleep 5\n");
+  await assert.rejects(ghRunner({ script, timeout: 200 })(["pr", "view", "1"]), (error) => {
+    assert.ok(error instanceof ReviewError);
+    assert.match(error.message, /no respondió/);
+    return true;
   });
 });
