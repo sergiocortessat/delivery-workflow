@@ -75,6 +75,7 @@ Ruta: `.apm/`. Skills, agentes y sus scripts, que `apm install` copia a la herra
 | Servicios (telemetría) | `.apm/skills/setup-langfuse/scripts/telemetry/**/*.mjs` | Envío OTLP, enmascarado, cola local, estado de sesión, correlación (una traza por sesión del orquestador, un span por subagente) y parseo del encargo. Ligera. |
 | Servicios (feedback) | `.apm/skills/report-feedback/scripts/*.mjs`, `.apm/skills/report-feedback/scripts/*.sh` | Borrador desde trazas, dedupe y apertura de `issues/new`. Ligera. |
 | Shared (Langfuse) | `.apm/skills/setup-langfuse/assets/`, `.apm/skills/report-feedback/` | Compose de Langfuse v4, matriz de capacidades, diseño de adaptadores y plugin OpenCode. La plantilla y la etiqueta de feedback viven en `.github/ISSUE_TEMPLATE/`. |
+| Vendido | `.apm/skills/repo-map/repo-map/` | Copia sin editar de [sergiocortessat/repo-map-skill](https://github.com/sergiocortessat/repo-map-skill) (MIT, licencia en la carpeta): scripts Python en stdlib, assets y references. `SKILL.md` delega en su `INSTRUCTIONS.md`; no se edita, se re-vende desde el upstream. |
 
 ### Módulos
 
