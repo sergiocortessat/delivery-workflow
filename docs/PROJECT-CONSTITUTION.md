@@ -25,7 +25,7 @@ La skill toma el modo de trabajo y la rama base de `/check-status`. Después, la
 
 Si falta algún fichero, la skill pregunta en tandas de 3 a 5 preguntas lo que necesitan los ficheros que faltan: objetivo, alcance, principios, datos personales, qué responde cada documento que existe, comandos e idioma. Para objetivo, alcance y principios no copia el README: reformula normas; del README sí saca comandos y la lista de `## Documentos`. En `## Principios`, el comentario de la plantilla sugiere reglas comprobables; un ejemplo es que la documentación y los comentarios del código no citan issues ni pull requests (el enlace al forge queda en la PR y los commits). Si README y lo que dices chocan, pregunta. Cada pregunta trae una respuesta recomendada salvo el rol en el tratamiento, y Enter la acepta. No pregunta lo que ya responden `detect` o `/check-status`; la rama base, solo si `/check-status` no la da. Los comandos de `AGENTS.md` son los que confirmas; si el manifiesto no declara ninguno, la skill propone los del ecosistema.
 
-Si `docs/CONSTITUTION.md` y `AGENTS.md` existen, no pregunta nada, con Claude Code o sin él: solo se ocupa de `CLAUDE.md` y muestra la tabla. Los dos ficheros salen `conservado`. `CLAUDE.md` sale `creado` si faltaba, `actualizado` si le añade la línea `@AGENTS.md`, `conservado` si ya la tenía y `omitido` sin Claude Code.
+Si `docs/CONSTITUTION.md` y `AGENTS.md` existen, no pregunta nada, con Claude Code o sin él: solo se ocupa de `CLAUDE.md` y muestra la tabla. Los dos ficheros salen `conservado`. `CLAUDE.md` sale `creado` si faltaba o solo tenía bloques delimitados, `actualizado` si le añade la línea `@AGENTS.md`, `conservado` si ya la tenía y `omitido` sin Claude Code.
 
 ### Datos personales
 
@@ -42,14 +42,14 @@ La skill escribe la constitución, después `AGENTS.md` y después `CLAUDE.md`, 
 
 | Resultado | Significado |
 |---|---|
-| `creado` | El fichero no existía y la skill lo escribió. |
+| `creado` | El fichero no existía y la skill lo escribió. En `AGENTS.md` y `CLAUDE.md`, también cuando solo tenía bloques delimitados. |
 | `conservado` | El fichero ya existía y la skill no lo tocó. En `CLAUDE.md`, ya tenía la línea `@AGENTS.md`, o `CLAUDE.md` y `AGENTS.md` son el mismo fichero porque uno es un enlace simbólico al otro. |
-| `actualizado` | Solo en `CLAUDE.md`: existía sin `@AGENTS.md` y la skill añadió la línea arriba, sin cambiar el resto. |
+| `actualizado` | Solo en `CLAUDE.md`: existía con contenido propio sin `@AGENTS.md` y la skill añadió la línea arriba, sin cambiar el resto. |
 | `omitido` | Solo en `CLAUDE.md`: Claude Code no está instalado y la skill no crea el fichero. |
 
 ### Cuándo no escribe
 
-Un fichero que existe sale `conservado` sin mirar el contenido nuevo. Para uno que falta, el script rechaza el contenido, no escribe nada y nombra cada problema cuando:
+Un fichero que existe sale `conservado` sin mirar el contenido nuevo; un `AGENTS.md` o `CLAUDE.md` con solo bloques delimitados cuenta como que falta. Para uno que falta, el script rechaza el contenido, no escribe nada y nombra cada problema cuando:
 
 - falta una sección `##` de la plantilla, o una sección de la plantilla no tiene más texto que espacios y comentarios HTML hasta la siguiente. El código en línea y los bloques de código cuentan como texto. Un encabezado `##` dentro de un bloque de código no cuenta como sección: no abre ni cierra ninguna, tampoco `## Datos personales`;
 - `AGENTS.md` conserva el título `#` de la plantilla;
@@ -64,14 +64,16 @@ El script tampoco escribe nada, y el error nombra la causa, cuando:
 
 - la carpeta de destino, una vez resueltos los enlaces simbólicos, queda fuera del proyecto o es un enlace roto. Un `docs/` que es un enlace a otra carpeta del proyecto vale;
 - el temporal en el que escribe antes de renombrarlo al destino, `<destino>.<pid>.tmp` en la misma carpeta, ya existe: un fichero, una carpeta o un enlace simbólico, roto o no. El script no lo sigue, no lo pisa ni lo borra, y el error nombra esa ruta; la skill te pide que la borres antes de repetir;
-- al escribir `CLAUDE.md` con Claude Code instalado, `AGENTS.md` falta o solo tiene el bloque de Context7;
+- al escribir `CLAUDE.md` con Claude Code instalado, `AGENTS.md` falta o solo tiene bloques delimitados (el de Context7, el de precedencia de `docs-rag` o los dos);
 - `--root`, `--doc` o `--from` llegan sin valor. Sale con código 2, también con `detect`.
 
 Si la escritura falla después de crear el temporal, al escribirlo o al renombrarlo, el script borra ese temporal, deja el destino como estaba y sale con el error.
 
 ## El bloque de Context7
 
-El bloque de librerías «Context7» vive en `AGENTS.md` o en `CLAUDE.md`, entre `<!-- delivery-workflow:context7 -->` y `<!-- /delivery-workflow:context7 -->`: las dependencias que el agente consulta por defecto. `/setup-constitution` lo crea al escribir ese fichero en la entrevista, con las librerías que la persona confirma, y no lo vuelve a tocar: un fichero que ya existe sale `conservado`. Quien quiera cambiarlo lo añade a mano al bloque delimitado o se lo pide al agente de la sesión. `code-developer` nombra al cerrar las dependencias que faltan, con esa receta, y no escribe el bloque. El bloque de precedencia de `docs-rag` usa otros delimitadores: cada skill deja el bloque de la otra. Un `AGENTS.md` que solo tiene el bloque de Context7 cuenta como ausente: el fichero nuevo lleva el contenido y, al final, el bloque tal como estaba. En `CLAUDE.md`, `@AGENTS.md` va arriba; si el fichero se crea en la entrevista y hay librerías confirmadas, el bloque va debajo. La excepción de reescribir es solo de `AGENTS.md`: una `docs/CONSTITUTION.md` que existe sale `conservado` aunque esté vacía o solo tenga el bloque.
+El bloque de librerías «Context7» vive en `AGENTS.md` o en `CLAUDE.md`, entre `<!-- delivery-workflow:context7 -->` y `<!-- /delivery-workflow:context7 -->`: las dependencias que el agente consulta por defecto. `/setup-constitution` lo crea al escribir ese fichero en la entrevista, con las librerías que la persona confirma, y no lo vuelve a tocar: un fichero con contenido propio sale `conservado`. Quien quiera cambiarlo lo añade a mano al bloque delimitado o se lo pide al agente de la sesión. `code-developer` nombra al cerrar las dependencias que faltan, con esa receta, y no escribe el bloque. El bloque de precedencia de `docs-rag` usa otros delimitadores: ninguna de las dos skills retira el bloque de la otra.
+
+Un `AGENTS.md` o un `CLAUDE.md` que solo tiene bloques delimitados (el de Context7, el de precedencia de `docs-rag` o los dos) cuenta como ausente: `detect` lo da `ausente` y la skill lo crea. Un delimitador de apertura sin su cierre no forma bloque: ese texto cuenta como contenido propio. El fichero nuevo lleva, por este orden, el contenido (en `CLAUDE.md`, `@AGENTS.md`), el bloque de precedencia y el bloque de Context7, cada bloque tal como estaba. Si no traía el bloque de Context7 y hay librerías confirmadas, el bloque nuevo va al final; uno que ya estaba no cambia aunque se confirmen otras librerías. La excepción de reescribir es solo de `AGENTS.md` y `CLAUDE.md`: una `docs/CONSTITUTION.md` que existe sale `conservado` aunque esté vacía o solo tenga bloques delimitados.
 
 ## Después de la skill
 
