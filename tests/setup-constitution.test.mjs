@@ -7,7 +7,8 @@ import { existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run as runCompliance } from "../.apm/skills/setup-compliance/scripts/setup-compliance.mjs";
-import { run, CONTEXT7_START, CONTEXT7_END, context7Block } from "../.apm/skills/setup-constitution/scripts/setup-constitution.mjs";
+import { run, CONTEXT7_START, CONTEXT7_END, PRECEDENCE_START, PRECEDENCE_END, context7Block } from "../.apm/skills/setup-constitution/scripts/setup-constitution.mjs";
+import * as docsRag from "../.apm/skills/setup-docs-rag/scripts/setup-docs-rag.mjs";
 
 function project({ git = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "scn-"));
@@ -150,6 +151,7 @@ const write = (root, doc, text, libs) =>
 const rejects = (fn, re) => assert.throws(fn, (e) => e.code === 2 && re.test(e.message));
 const read = (root, f) => readFileSync(join(root, f), "utf8");
 const BLOCK = `${CONTEXT7_START}\nbloque\n${CONTEXT7_END}`;
+const PREC = `${PRECEDENCE_START}\nregla\n${PRECEDENCE_END}`;
 
 test("write crea la constitución", () => {
   const root = project();
@@ -299,9 +301,11 @@ test("write claude rechaza si AGENTS.md falta o solo tiene el bloque", () => {
   const root = project();
   put(root, ".claude/agents/a.md");
   rejects(() => write(root, "claude"), /AGENTS\.md/);
-  put(root, "AGENTS.md", `${BLOCK}\n`);
-  rejects(() => write(root, "claude"), /AGENTS\.md/);
-  assert.equal(existsSync(join(root, "CLAUDE.md")), false);
+  for (const text of [`${BLOCK}\n`, `${PREC}\n`, `${PREC}\n\n${BLOCK}\n`]) {
+    put(root, "AGENTS.md", text);
+    rejects(() => write(root, "claude"), /AGENTS\.md/);
+    assert.equal(existsSync(join(root, "CLAUDE.md")), false);
+  }
 });
 
 test("write claude conserva un CLAUDE.md con @AGENTS.md que no está en la primera línea (CB-02)", () => {
@@ -448,7 +452,7 @@ test("write claude sin Claude Code devuelve omitido aunque CLAUDE.md y AGENTS.md
 });
 
 test("write conserva una constitución vacía o con solo el bloque de Context7", () => {
-  for (const text of ["", `${BLOCK}\n`]) {
+  for (const text of ["", `${BLOCK}\n`, `${PREC}\n`, `${PREC}\n\n${BLOCK}\n`]) {
     const root = project();
     put(root, "docs/CONSTITUTION.md", text);
     assert.equal(write(root, "constitution", CONSTITUTION()).result, "conservado");
@@ -707,4 +711,117 @@ test("un acento grave suelto en dos secciones no oculta las que hay entre ellas 
     .replace("Gestionar tareas.", "Gestionar ` tareas.")
     .replace("Sin dependencias nuevas.", "Sin ` dependencias nuevas.");
   assert.equal(write(root, "constitution", text).result, "creado");
+});
+
+test("detect da AGENTS.md ausente con solo el bloque de precedencia", () => {
+  const root = project();
+  put(root, "AGENTS.md", `\n${PREC}\n\n`);
+  const r = detect(root);
+  assert.equal(r.files.agents.state, "ausente");
+  assert.equal(r.files.agents.context7, false);
+});
+
+test("detect da CLAUDE.md ausente con solo bloques delimitados", () => {
+  for (const text of [`${PREC}\n`, `${BLOCK}\n`, `${PREC}\n\n${BLOCK}\n`]) {
+    const root = project();
+    put(root, "CLAUDE.md", text);
+    assert.equal(detect(root).files.claude.state, "ausente");
+  }
+});
+
+test("write crea AGENTS.md sobre el bloque de precedencia y añade el de Context7", () => {
+  const root = project();
+  put(root, "docs/CONSTITUTION.md", "x");
+  put(root, "AGENTS.md", `\n${PREC}\n\n`);
+  assert.equal(write(root, "agents", AGENTS(), "zod,yup").result, "creado");
+  assert.equal(read(root, "AGENTS.md"), `${AGENTS().trimEnd()}\n\n${PREC}\n\n${context7Block(["zod", "yup"])}\n`);
+});
+
+test("write crea AGENTS.md sobre el bloque de precedencia sin --libs", () => {
+  const root = project();
+  put(root, "docs/CONSTITUTION.md", "x");
+  put(root, "AGENTS.md", `${PREC}\n`);
+  assert.equal(write(root, "agents", AGENTS()).result, "creado");
+  assert.equal(read(root, "AGENTS.md"), `${AGENTS().trimEnd()}\n\n${PREC}\n`);
+});
+
+test("write conserva el orden precedencia y Context7 de un fichero con solo los dos bloques", () => {
+  const root = project();
+  put(root, "docs/CONSTITUTION.md", "x");
+  put(root, "AGENTS.md", `${BLOCK}\n\n${PREC}\n`);
+  assert.equal(write(root, "agents", AGENTS(), "zod").result, "creado");
+  const text = read(root, "AGENTS.md");
+  assert.equal(text, `${AGENTS().trimEnd()}\n\n${PREC}\n\n${BLOCK}\n`);
+  assert.equal(text.includes("zod"), false);
+});
+
+test("write crea CLAUDE.md sobre el bloque de precedencia con @AGENTS.md y el de Context7", () => {
+  const root = project();
+  put(root, ".claude/agents/a.md");
+  put(root, "AGENTS.md", "texto\n");
+  put(root, "CLAUDE.md", `${PREC}\n`);
+  assert.equal(write(root, "claude", undefined, "zod").result, "creado");
+  assert.equal(read(root, "CLAUDE.md"), `@AGENTS.md\n\n${PREC}\n\n${context7Block(["zod"])}\n`);
+});
+
+test("write crea CLAUDE.md sobre los dos bloques y conserva el de Context7", () => {
+  const root = project();
+  put(root, ".claude/agents/a.md");
+  put(root, "AGENTS.md", "texto\n");
+  put(root, "CLAUDE.md", `${BLOCK}\n\n${PREC}\n`);
+  assert.equal(write(root, "claude", undefined, "zod").result, "creado");
+  assert.equal(read(root, "CLAUDE.md"), `@AGENTS.md\n\n${PREC}\n\n${BLOCK}\n`);
+});
+
+test("write conserva AGENTS.md con contenido propio y el bloque de precedencia, con o sin --libs", () => {
+  const root = project();
+  put(root, "docs/CONSTITUTION.md", "x");
+  const own = `${AGENTS()}\n${PREC}\n`;
+  put(root, "AGENTS.md", own);
+  assert.equal(write(root, "agents", AGENTS()).result, "conservado");
+  assert.equal(write(root, "agents", AGENTS(), "zod").result, "conservado");
+  assert.equal(read(root, "AGENTS.md"), own);
+});
+
+test("write conserva AGENTS.md con un bloque de precedencia sin cierre", () => {
+  const root = project();
+  put(root, "docs/CONSTITUTION.md", "x");
+  const own = `${PRECEDENCE_START}\nregla\n`;
+  put(root, "AGENTS.md", own);
+  assert.equal(detect(root).files.agents.state, "existe");
+  assert.equal(write(root, "agents", AGENTS(), "zod").result, "conservado");
+  assert.equal(read(root, "AGENTS.md"), own);
+});
+
+test("write conserva CLAUDE.md con @AGENTS.md y el bloque de precedencia", () => {
+  const root = project();
+  put(root, ".claude/agents/a.md");
+  put(root, "AGENTS.md", "texto\n");
+  const own = `@AGENTS.md\n\n${PREC}\n`;
+  put(root, "CLAUDE.md", own);
+  assert.equal(write(root, "claude").result, "conservado");
+  assert.equal(write(root, "claude", undefined, "zod").result, "conservado");
+  assert.equal(read(root, "CLAUDE.md"), own);
+});
+
+test("write omite CLAUDE.md con solo el bloque de precedencia sin Claude Code", () => {
+  const root = project();
+  put(root, "AGENTS.md", "texto\n");
+  put(root, "CLAUDE.md", `${PREC}\n`);
+  assert.equal(write(root, "claude", undefined, "zod").result, "omitido");
+  assert.equal(read(root, "CLAUDE.md"), `${PREC}\n`);
+});
+
+test("write rechaza una librería con espacios sobre el bloque de precedencia y no escribe", () => {
+  const root = project();
+  put(root, "docs/CONSTITUTION.md", "x");
+  put(root, "AGENTS.md", `${PREC}\n`);
+  rejects(() => write(root, "agents", AGENTS(), "zod mal"), /Librería no válida/);
+  rejects(() => write(root, "agents", AGENTS(), 'zod"'), /Librería no válida/);
+  assert.equal(read(root, "AGENTS.md"), `${PREC}\n`);
+});
+
+test("los delimitadores de precedencia coinciden con los de setup-docs-rag", () => {
+  assert.equal(PRECEDENCE_START, docsRag.PRECEDENCE_START);
+  assert.equal(PRECEDENCE_END, docsRag.PRECEDENCE_END);
 });

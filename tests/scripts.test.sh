@@ -382,6 +382,13 @@ check "check-status no muestra el valor de CONTEXT7_API_KEY" bash -c '! grep -q 
 printf 'FORGE_TOKEN=token-del-env\nCONTEXT7_API_KEY=\n' >.env
 status=$(context7_status)
 check "check-status no anuncia una CONTEXT7_API_KEY vacía" bash -c '! grep -q "^Context7:" <<<"$1"' _ "$status"
+printf 'FORGE_TOKEN=token-del-env\nCONTEXT7_API_KEY="sekreto-entrecomillado"\n' >.env
+status=$(context7_status)
+check "check-status avisa de un CONTEXT7_API_KEY entrecomillado" grep -q "^Context7: CONTEXT7_API_KEY está en el .env" <<<"$status"
+check "check-status no muestra un valor entrecomillado de CONTEXT7_API_KEY" bash -c '! grep -q sekreto-entrecomillado <<<"$1"' _ "$status"
+printf 'FORGE_TOKEN=token-del-env\nCONTEXT7_API_KEY=""\n' >.env
+status=$(context7_status)
+check "check-status no anuncia una CONTEXT7_API_KEY entre comillas vacías" bash -c '! grep -q "^Context7:" <<<"$1"' _ "$status"
 printf 'FORGE_TOKEN=token-del-env\n' >.env
 status=$(context7_status)
 check "check-status no anuncia CONTEXT7_API_KEY si no está" bash -c '! grep -q "^Context7:" <<<"$1"' _ "$status"
@@ -398,6 +405,26 @@ check "check-status no avisa del remoto sin herramienta activa" bash -c '! grep 
 rm -f "${context7_home}/.cursor/mcp.json"
 status=$(context7_status "" cursor)
 check "check-status no avisa si no hay Context7 remoto" bash -c '! grep -q "^Context7 remoto:" <<<"$1"' _ "$status"
+context7_remote_seed='"url":"https://mcp.context7.com/mcp"'
+mkdir -p "${context7_home}/xdg/opencode"
+printf '{"mcp":{"context7":{"type":"remote",%s}}}\n' "$context7_remote_seed" >"${context7_home}/xdg/opencode/opencode.json"
+before=$(cat "${context7_home}/xdg/opencode/opencode.json")
+status=$(context7_status "${context7_home}/xdg" opencode)
+check "check-status avisa del Context7 remoto de opencode bajo XDG_CONFIG_HOME" grep -qx "Context7 remoto: ~/xdg/opencode/opencode.json todavía declara https://mcp.context7.com/mcp. El proyecto usa el local que instala apm. Si quieres quitar el viejo, hazlo a mano." <<<"$status"
+check "check-status no modifica la config de opencode" test "$(cat "${context7_home}/xdg/opencode/opencode.json")" = "$before"
+printf '{"mcpServers":{"context7":{"url":"https://mcp.context7.com/mcp"}}}\n' >"${context7_home}/.claude.json"
+before=$(cat "${context7_home}/.claude.json")
+status=$(context7_status "" claude)
+check "check-status avisa del Context7 remoto de Claude Code" grep -qx "Context7 remoto: ~/.claude.json todavía declara https://mcp.context7.com/mcp. El proyecto usa el local que instala apm. Si quieres quitar el viejo, hazlo a mano." <<<"$status"
+check "check-status no modifica la config de Claude Code" test "$(cat "${context7_home}/.claude.json")" = "$before"
+mkdir -p "${context7_home}/.codex"
+printf '[mcp_servers.context7]\nurl = "https://mcp.context7.com/mcp"\n' >"${context7_home}/.codex/config.toml"
+before=$(cat "${context7_home}/.codex/config.toml")
+status=$(context7_status "" codex)
+check "check-status avisa del Context7 remoto de Codex" grep -qx "Context7 remoto: ~/.codex/config.toml todavía declara https://mcp.context7.com/mcp. El proyecto usa el local que instala apm. Si quieres quitar el viejo, hazlo a mano." <<<"$status"
+check "check-status no modifica la config de Codex" test "$(cat "${context7_home}/.codex/config.toml")" = "$before"
+status=$(context7_status "${context7_home}/xdg" claude)
+check "check-status con otra herramienta activa no avisa del remoto de opencode" bash -c 'grep -c "^Context7 remoto:" <<<"$1" | grep -qx 1 && grep -q "~/.claude.json" <<<"$1"' _ "$status"
 mv "${work}/env-context7.bak" .env
 rm -rf "$context7_home"
 
