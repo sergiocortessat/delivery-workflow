@@ -59,6 +59,7 @@ Tras instalar, mejora el resultado:
 | Coste de contexto | [docs/CONTEXT-COST.md](docs/CONTEXT-COST.md) |
 | `/setup-langfuse`, `/report-feedback` | [docs/LANGFUSE.md](docs/LANGFUSE.md) |
 | Avisos de PR en Discord | [docs/DISCORD-PR-NOTIFICATIONS.md](docs/DISCORD-PR-NOTIFICATIONS.md) |
+| `/repo-map` (mapa del repo; ficha de un cambio o una PR) | `.repo-map/` en el repo consumidor |
 
 En opencode 2.x, reinicia opencode después de `apm install` o de `/setup-docs-rag` para que cargue los MCP nuevos.
 

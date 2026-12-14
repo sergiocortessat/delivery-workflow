@@ -1,3 +1,6 @@
 delivery-workflow
 Copyright 2026 Ventura Rodríguez y los colaboradores de delivery-workflow
 https://github.com/venturars/delivery-workflow
+
+Incluye la skill repo-map de https://github.com/sergiocortessat/repo-map-skill,
+con licencia MIT: .apm/skills/repo-map/repo-map/LICENSE.
