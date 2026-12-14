@@ -23,11 +23,11 @@ Solo las herramientas con local en el proyecto: `.claude/agents` o `.claude/skil
 | Claude Code | `.claude/settings.local.json` | `sandbox.enabled: true` y `sandbox.network.allowedDomains` |
 | Cursor | `.cursor/sandbox.json` | `type: "workspace_readwrite"`, `networkPolicy.default: "deny"` y `networkPolicy.allow` |
 | Codex | `.codex/config.toml` | `default_permissions = "github-net"`, `[features] network_proxy = true` y el perfil `[permissions.github-net]` con `extends = ":workspace"`, `network.enabled = true` y los dominios en `"host" = "allow"` |
-| opencode | `opencode.json` | Reglas `shell` en `permissions` (V2): `ask` por defecto; allow de `node`, `bash`, git local, `gh` y `npm`; `ask` explícito en `rm`, `git push`, `git reset --hard` y `git clean` |
+| opencode | `opencode.json` | Reglas `shell` en `permissions` (V2): `ask` por defecto; allow de los comandos que lanzan los scripts de las skills: `node`, `bash`, `gh`, `npm`, `mktemp`, `apm install` y git local (`status`, `diff`, `add`, `commit`, `fetch`, `pull`, `checkout`, `branch`, `merge`, `rev-parse`, `log`, `show`, `show-ref`, `symbolic-ref`, `cat-file`, `remote`, `read-tree`, `switch`, `worktree` y `-C <ruta>`); `ask` explícito en `rm`, `git push`, `git reset --hard` y `git clean`, también tras `git -C <ruta>` |
 
 Claude no fija `autoAllowBashIfSandboxed`: queda en `false`, así que Claude pedirá confirmación por cada comando que corra dentro del sandbox.
 
-**opencode no tiene sandbox de sistema.** `shell` corre con la autoridad del usuario sobre ficheros, procesos y red. Las reglas del preset acotan con permisos; no aíslan el proceso. Las reglas van delante de las tuyas: en opencode gana la última que coincide, así que una regla tuya posterior sigue prevaleciendo.
+**opencode no tiene sandbox de sistema.** `shell` corre con la autoridad del usuario sobre ficheros, procesos y red. Las reglas del preset acotan con permisos; no aíslan el proceso. El bloque del preset va completo al principio de `permissions`, en el orden de `OPENCODE_RULES` ([`setup-sandbox.mjs`](../.apm/skills/setup-sandbox/scripts/setup-sandbox.mjs)). Tus reglas distintas de las del preset quedan detrás y, como en opencode gana la última que coincide, prevalecen. Una regla tuya igual a una del preset queda una sola vez, en la posición del preset.
 
 Si `.codex/config.toml` ya existe, solo se añade lo que falta. Si `opencode.json` tiene la sintaxis antigua (`permission`), no se escribe y `detect` lo avisa.
 
