@@ -103,6 +103,7 @@ Estos cambios las juntan en un paquete APM que se instala en cualquier proyecto 
 
 ## Correcciones
 
+- **`docs-rag` indexa también los documentos del propio proyecto.** `/setup-docs-rag` añade al inventario el paquete `project:<nombre del repositorio>`: `README.md` y los `.md`, `.mdx` y `.rst` de `docs/`, sin `.env`, `AGENTS.md`, `CLAUDE.md`, carpetas ocultas ni ficheros de más de 512 KB, leídos del disco y con la huella del contenido como `version`; `--no-project` lo deja fuera. El reindexado va fichero a fichero y `query_docs` devuelve `source` y `lines` por resultado, marca `stale: true` el fichero cambiado y omite el borrado avisando en `notes`.
 - **`manage-pr` deja `#N` fuera de `Closes #`; `check-status` avisa si `gh` es antiguo.** En GitHub, al abrir la pull request, un `#N` solo puede ir en la línea `Closes #` / `Closes #N`. Se acepta en `## Cómo probarlo`, comentarios y código. `Closes #` sin número se mantiene; `link-pr-to-issue` pone el número con `gh pr edit` / `gh pr view`. Si `gh version < 2.82.1`, `check-status` avisa que hay que actualizar GitHub CLI. GitLab no cambia.
 
 ## Sin cambios
