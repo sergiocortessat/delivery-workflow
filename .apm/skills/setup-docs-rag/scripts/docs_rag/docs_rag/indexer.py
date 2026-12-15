@@ -1,6 +1,8 @@
 """Indexador: lleva la colección del proyecto al inventario pedido en .docs-rag/request.json.
 
-Solo toca lo que cambió (reindex_plan). El progreso va a stderr y el resumen JSON a stdout.
+Solo toca lo que cambió (reindex_plan); el paquete del propio proyecto (ecosistema «project») va
+fichero a fichero: se embeben los ficheros cuyo hash cambió y se borran por fichero los que
+desaparecieron. El progreso va a stderr y el resumen JSON a stdout.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import sources
-from .store import TRUNCATE_LIMIT, OllamaEmbedder, QdrantStore, package_key, chunk_id, collection_name, reindex_plan
+from .store import TRUNCATE_LIMIT, OllamaEmbedder, QdrantStore, package_key, chunk_id, collection_name, reindex_plan, text_hash
 from .cleanup import to_markdown, is_reference, remove_repeated
 from .profiles import detect_doc_type, filters_for, file_metadata, chunk_metadata
 from .chunking import chunk_file
@@ -75,6 +77,20 @@ def prepare(doc: sources.Documentation) -> tuple[str, dict[str, str]]:
     return detect_doc_type(md, doc.hint), md
 
 
+def prepare_project(doc: sources.Documentation) -> tuple[str, dict[str, str]]:
+    """Markdown de cada fichero del proyecto con su ruta original como clave.
+
+    Sin `is_reference` ni `remove_repeated`: los ficheros los elige detect y son texto original,
+    no páginas generadas; la ruta no se renombra para que quien consulta pueda abrir el fichero.
+    """
+    md: dict[str, str] = {}
+    for file_path, text in doc.files.items():
+        _, content = to_markdown(file_path, text)
+        if content.strip():
+            md[file_path] = content
+    return detect_doc_type(md, doc.hint), md
+
+
 def chunks_for(p: dict, doc_type: str, md: dict[str, str]) -> list[dict]:
     """Fragmentos con el núcleo común y los campos del perfil, listos para embeber."""
     output = []
@@ -87,12 +103,67 @@ def chunks_for(p: dict, doc_type: str, md: dict[str, str]) -> list[dict]:
                 "ecosystem": p["ecosystem"],
                 "doc_type": doc_type,
                 "source": source,
+                "lines": f["lines"],
                 "heading_path": f["heading_path"],
                 "text": f["text"],
                 **chunk_metadata(doc_type, f["text"], doc_file),
             }
             output.append({"id": chunk_id(p["ecosystem"], p["package"], p["version"], source, f["n"]), "payload": payload})
     return output
+
+
+def apply_project(p: dict, listing: str, root: Path, inventory: dict, store, embedder, summary: dict, http, token: str | None) -> None:
+    """Indexa el paquete del proyecto (ecosistema «project») fichero a fichero.
+
+    La entrada del inventario guarda `files: {ruta: hash}` del texto original de cada fichero. Al
+    reindexar solo se embeben los ficheros cuyo hash cambió o que son nuevos; los que desaparecieron
+    se borran por `source`. Los que siguen igual no se tocan.
+    """
+    k = package_key(p)
+    folder = root / RAG_DIR
+    current = inventory["packages"]
+    doc = sources.fetch_docs(p["package"], p["ecosystem"], p["version"], http=http, token=token, root=root, files=p.get("files"))
+    summary["warnings"] += doc.warnings
+    base = {"package": p["package"], "ecosystem": p["ecosystem"], "version": p["version"], "runtime": p.get("runtime", False)}
+    old_files: dict[str, str] = current[k].get("files", {}) if k in current and current[k].get("status") == "indexed" else {}
+    doc_type, md = prepare_project(doc)
+    fresh_files = {file_path: text_hash(doc.files[file_path]) for file_path in md}
+    if not md and not old_files:
+        reason = "El proyecto no tiene ficheros de documentación que indexar."
+        current[k] = {**base, "status": "no_docs", "reason": reason}
+        summary["no_docs"].append({"package": k, "reason": reason})
+        log(f"    sin documentación: {reason}")
+        _write_json(folder / INVENTORY, inventory)
+        return
+    gone = [file_path for file_path in sorted(old_files) if file_path not in fresh_files]
+    changed = [file_path for file_path in sorted(fresh_files) if fresh_files[file_path] != old_files.get(file_path)]
+    for file_path in gone + changed:
+        store.delete_source(p["ecosystem"], p["package"], file_path)
+        if file_path in gone:
+            log(f"    borrado {file_path}")
+    file_chunks = chunks_for(p, doc_type, md)
+    fresh_chunks = [f for f in file_chunks if f["payload"]["source"] in set(changed)]
+    if fresh_chunks:
+        log(f"    {len(md)} ficheros ({doc_type}), {len(fresh_chunks)} fragmentos de {len(changed)} ficheros: embebiendo…")
+        vectors = embedder.documents([f["payload"]["text"] for f in fresh_chunks])
+        store.ensure(len(vectors[0]))
+        store.upload([{"id": f["id"], "vector": v, "payload": f["payload"]} for f, v in zip(fresh_chunks, vectors)])
+        summary["chunks"] += len(fresh_chunks)
+    else:
+        log(f"    {len(md)} ficheros ({doc_type}): sin cambios que embeber")
+    current[k] = {
+        **base,
+        "status": "indexed",
+        "doc_type": doc_type,
+        "filters": filters_for(doc_type),
+        "files": fresh_files,
+        "chunks": len(file_chunks),
+        "truncated": sum(1 for f in file_chunks if len(f["payload"]["text"]) > TRUNCATE_LIMIT),
+        "origin": doc.origin,
+    }
+    summary[listing].append(k)
+    inventory["updated"] = datetime.now().astimezone().isoformat(timespec="seconds")
+    _write_json(folder / INVENTORY, inventory)
 
 
 def migrate_legacy_format(folder: Path, collection: str, open_store=QdrantStore) -> str | None:
@@ -139,6 +210,10 @@ def index_project(root: Path, *, http=sources.http_real, store=None, embedder=No
     work = [(k, "indexed") for k in plan["index"]] + [(k, "reindexed") for k in plan["reindex"]]
     for n, (k, listing) in enumerate(work, 1):
         p = requested_keys[k]
+        if p["ecosystem"] == "project":
+            log(f"[{n}/{len(work)}] {k} {p['version']}: leyendo la documentación del proyecto…")
+            apply_project(p, listing, root, inventory, store, embedder, summary, http, token)
+            continue
         log(f"[{n}/{len(work)}] {k} {p['version']}: descargando documentación…")
         doc = sources.fetch_docs(p["package"], p["ecosystem"], p["version"], http=http, token=token)
         summary["warnings"] += doc.warnings
@@ -197,7 +272,7 @@ def drop(root: Path, store=None) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Indexa la documentación de las dependencias del proyecto.")
+    parser = argparse.ArgumentParser(description="Indexa la documentación de las dependencias y del propio proyecto.")
     parser.add_argument("--root", required=True)
     parser.add_argument("--drop", action="store_true", help="Borra la colección del proyecto en Qdrant.")
     args = parser.parse_args()

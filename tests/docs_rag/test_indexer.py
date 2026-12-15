@@ -3,6 +3,7 @@ import json
 from fakes import FakeEmbedder, FakeHttp, FakeStore
 
 from docs_rag.indexer import drop, index_project, read_token
+from docs_rag.store import text_hash
 
 NPM = {
     "https://registry.npmjs.org/zustand/5.0.2": {"repository": {"url": "git+https://github.com/pmndrs/zustand.git"}, "gitHead": "abc"},
@@ -63,6 +64,74 @@ def test_no_request_stops_with_a_message(tmp_path):
 
     with pytest.raises(SystemExit, match="request.json"):
         index_project(tmp_path, http=FakeHttp({}), store=FakeStore(), embedder=FakeEmbedder())
+
+
+README = "# Demo\n\nHacer cosas bien.\n"
+
+
+def write_project(root):
+    (root / "README.md").write_text(README, encoding="utf-8")
+    (root / "docs").mkdir()
+    (root / "docs" / "uno.md").write_text("# Uno\n\n" + "alpha " * 120 + "\n", encoding="utf-8")
+    (root / "docs" / "dos.md").write_text("# Dos\n\n" + "beta " * 120 + "\n", encoding="utf-8")
+
+
+def test_indexes_the_project_and_reindexes_only_the_changed_files(tmp_path):
+    store, emb = FakeStore(), FakeEmbedder()
+    write_project(tmp_path)
+    files = ["README.md", "docs/uno.md", "docs/dos.md"]
+    request_data(tmp_path, [{"package": "demo", "ecosystem": "project", "version": "v1", "files": files}])
+    r = index_project(tmp_path, http=FakeHttp({}), store=store, embedder=emb)
+    assert r["indexed"] == ["project:demo"]
+    p = inventory(tmp_path)["packages"]["project:demo"]
+    assert p["status"] == "indexed" and p["doc_type"] == "markdown"
+    assert p["files"]["README.md"] == text_hash(README)
+    assert p["chunks"] == store.count_chunks("project", "demo") == 3
+    assert not (tmp_path / ".docs-rag" / "docs" / "project_demo").exists(), "los ficheros del proyecto ya están en el repo: no se copian al cache"
+    readme = next(p["payload"] for p in store.points.values() if p["payload"]["source"] == "README.md")
+    assert readme["lines"] == [1, 3] and readme["ecosystem"] == "project"
+
+    # Sin cambios: no se embebe nada.
+    calls = emb.calls
+    r = index_project(tmp_path, http=FakeHttp({}), store=store, embedder=emb)
+    assert r["unchanged"] == ["project:demo"] and r["indexed"] == r["reindexed"] == []
+    assert emb.calls == calls
+
+    # Un fichero editado y uno borrado: solo se embebe el editado y se borra el otro por fichero.
+    (tmp_path / "docs" / "uno.md").write_text("# Uno\n\n" + "gamma " * 120 + "\n", encoding="utf-8")
+    (tmp_path / "docs" / "dos.md").unlink()
+    request_data(tmp_path, [{"package": "demo", "ecosystem": "project", "version": "v2", "files": ["README.md", "docs/uno.md"]}])
+    readme_ids = {i for i, p in store.points.items() if p["payload"]["source"] == "README.md"}
+    deletes = len(store.deleted_sources)
+    r = index_project(tmp_path, http=FakeHttp({}), store=store, embedder=emb)
+    assert r["reindexed"] == ["project:demo"]
+    assert store.deleted_sources[deletes:] == [("project", "demo", "docs/dos.md"), ("project", "demo", "docs/uno.md")]
+    assert readme_ids <= set(store.points), "el fichero que no cambió ni se borra ni se embebe"
+    assert emb.calls == calls + 1, "solo se embebe el fichero cambiado"
+    p = inventory(tmp_path)["packages"]["project:demo"]
+    assert set(p["files"]) == {"README.md", "docs/uno.md"}
+    assert p["files"]["docs/uno.md"] == text_hash("# Uno\n\n" + "gamma " * 120 + "\n")
+    assert store.count_chunks("project", "demo") == 2 and p["chunks"] == 2
+
+
+def test_a_project_left_out_of_the_request_is_deleted(tmp_path):
+    store, emb = FakeStore(), FakeEmbedder()
+    write_project(tmp_path)
+    request_data(tmp_path, [{"package": "demo", "ecosystem": "project", "version": "v1", "files": ["README.md", "docs/uno.md", "docs/dos.md"]}])
+    index_project(tmp_path, http=FakeHttp({}), store=store, embedder=emb)
+    request_data(tmp_path, [])
+    r = index_project(tmp_path, http=FakeHttp({}), store=store, embedder=emb)
+    assert r["deleted"] == ["project:demo"]
+    assert ("project", "demo") in store.deleted
+    assert store.count_chunks("project", "demo") == 0
+    assert "project:demo" not in inventory(tmp_path)["packages"]
+
+
+def test_a_project_without_readable_files_is_no_docs(tmp_path):
+    request_data(tmp_path, [{"package": "demo", "ecosystem": "project", "version": "v1", "files": ["docs/falta.md"]}])
+    r = index_project(tmp_path, http=FakeHttp({}), store=FakeStore(), embedder=FakeEmbedder())
+    assert r["indexed"] == [] and r["no_docs"][0]["package"] == "project:demo"
+    assert inventory(tmp_path)["packages"]["project:demo"]["status"] == "no_docs"
 
 
 def test_drop_uses_the_inventory_collection(tmp_path):
