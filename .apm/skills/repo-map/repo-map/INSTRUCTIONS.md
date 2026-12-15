@@ -41,7 +41,7 @@ If `uv` is missing, use `python3` instead of `uv run --no-project --python 3.12 
 
 | Tool | Needed? | If missing |
 |---|---|---|
-| Python 3.11+ (or `uv`) | **Required** | Stop. Tell the user why and how to get it (`brew install uv`, or install Python 3.12). Nothing else can run. |
+| Python 3.11+ (or `uv`) | **Required** | Stop. Nothing else can run. Tell the user the one command for their system — `brew install uv` (macOS), `curl -LsSf https://astral.sh/uv/install.sh | sh` (Linux), `winget install --id=astral.sh.uv -e` (Windows) — or, if they already have Python 3.11+, nothing at all: the scripts run on the system's `python3`. Never install anything yourself. |
 | Universal Ctags | Optional | Continue. `survey.py` prints a `note:` only when the repo has languages without a built-in reader (built in: Python, JavaScript/TypeScript). Pass that note on in one line, with its install command. |
 | A documentation tool (e.g. Context7 MCP) | Optional | Continue. Library facts come from the code only, and library internals are marked `guess`. Say so in one line. |
 
