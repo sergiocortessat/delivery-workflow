@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   versionFromRange,
   parsePackageLock,
@@ -19,6 +19,9 @@ import {
   unregisterServer,
   ensureRagDir,
   indexState,
+  MAX_DOC_BYTES,
+  projectDocFiles,
+  projectVersion,
   checkRequirements,
   parseArgs,
   run,
@@ -138,11 +141,54 @@ test("un lockfile roto avisa y usa el rango", () => {
   assert.ok(inv.warnings.some((a) => a.includes("package-lock.json no se ha podido leer")));
 });
 
+test("detect lista el paquete del proyecto y excluye .env, AGENTS.md, .claude y apm_modules", () => {
+  const root = project();
+  write(root, "README.md", "# Demo\n");
+  write(root, "docs/guia.md", "# Guía\n");
+  write(root, "docs/sub/api.mdx", "# API\n");
+  write(root, "docs/viejo.rst", "Viejo\n");
+  // Excluidos: secretos, reglas de agente, lo que deja apm install, el índice y lo que pasa de 512 KB.
+  write(root, ".env", "TOKEN=1\n");
+  write(root, ".env.local", "X=1\n");
+  write(root, "AGENTS.md", "# Reglas\n");
+  write(root, "CLAUDE.md", "# Reglas\n");
+  write(root, ".claude/agents/x.md", "x\n");
+  write(root, "apm_modules/pkg/docs/d.md", "d\n");
+  write(root, ".docs-rag/cache.md", "cache\n");
+  write(root, "docs/AGENTS.md", "# Reglas\n");
+  write(root, "docs/.env.dev", "X=1\n");
+  write(root, "docs/big.md", "x".repeat(MAX_DOC_BYTES + 1));
+  write(root, "docs/nota.txt", "nota\n");
+  const files = ["README.md", "docs/guia.md", "docs/sub/api.mdx", "docs/viejo.rst"];
+  assert.deepEqual(projectDocFiles(root), files);
+  assert.deepEqual(buildInventory({ root }).project, { package: basename(root), ecosystem: "project", files });
+  // Sin README ni ficheros válidos en docs/, el paquete no aparece (CB-02); --no-project tampoco lo lista.
+  const vacio = project();
+  write(vacio, ".env", "X=1\n");
+  assert.equal("project" in buildInventory({ root: vacio }), false);
+  assert.equal("project" in buildInventory({ root, withProject: false }), false);
+});
+
 test("buildRequest limita a las librerías confirmadas y quita runtimes si se pide", () => {
   const inv = { dependencies: [{ package: "react", ecosystem: "npm", version: "19.1.0" }, { package: "vue", ecosystem: "npm", version: "3.0.0" }, { package: "x", ecosystem: "npm", version: null }], runtimes: [{ package: "node", ecosystem: "runtime", version: "20", runtime: true }] };
   assert.deepEqual(buildRequest(inv).packages.map((p) => p.package), ["node", "react", "vue"]);
   assert.deepEqual(buildRequest(inv, { libs: ["react"], withRuntimes: false }).packages.map((p) => p.package), ["react"]);
   assert.deepEqual(Object.keys(buildRequest(inv).packages[1]), ["package", "ecosystem", "version", "origin", "source", "runtime"]);
+});
+
+test("buildRequest incluye el paquete del proyecto y --no-project lo quita", () => {
+  const root = project();
+  write(root, "README.md", "# Demo\n");
+  write(root, "docs/uno.md", "# Uno\n");
+  const inv = buildInventory({ root });
+  const packages = buildRequest(inv, { root }).packages;
+  assert.deepEqual(packages, [{ ...inv.project, version: projectVersion(root, inv.project.files), runtime: false }]);
+  // --libs limita las dependencias, no el proyecto (CB-05); --no-project lo omite y lo indexado queda en delete.
+  assert.ok(buildRequest(inv, { libs: ["react"], root }).packages.some((p) => p.ecosystem === "project"));
+  assert.deepEqual(buildRequest(inv, { withProject: false, root }).packages, []);
+  // La version del paquete es la huella del contenido: edita un fichero y cambia.
+  write(root, "docs/uno.md", "# Uno editado\n");
+  assert.notEqual(projectVersion(root, inv.project.files), packages[0].version);
 });
 
 test("registerServer pone docs-rag en la config del proyecto con rutas relativas y no toca lo demás", () => {
@@ -241,6 +287,20 @@ test("precedenceBlock usa delimitadores propios, distintos de los del bloque de 
   assert.equal(PRECEDENCE_START, "<!-- delivery-workflow:docs-precedencia -->");
   assert.equal(PRECEDENCE_END, "<!-- /delivery-workflow:docs-precedencia -->");
   assert.ok(!precedenceBlock().includes("delivery-workflow:context7"));
+});
+
+test("el bloque de precedencia trae la regla del proyecto y conserva el de librerías", () => {
+  const block = precedenceBlock();
+  assert.ok(block.includes("project:"), "la regla nombra el paquete del proyecto");
+  assert.ok(block.includes("query_docs") && block.includes("lines"), "consulta el RAG y manda leer el rango que devuelve");
+  const root = project(["claude"]);
+  // El bloque de librerías «Context7», de otra skill: se conserva junto a la regla nueva.
+  writeFileSync(join(root, "CLAUDE.md"), "# Proyecto\n\n<!-- delivery-workflow:context7 -->\n\n## Context7\n\n- zod\n\n<!-- /delivery-workflow:context7 -->\n");
+  const [out] = registerTools({ root, tools: ["claude"] });
+  const md = readFileSync(join(root, "CLAUDE.md"), "utf8");
+  assert.equal(out.rule.result, "changed");
+  assert.ok(md.includes("<!-- delivery-workflow:context7 -->") && md.includes("<!-- /delivery-workflow:context7 -->"), "el bloque de librerías se conserva");
+  assert.ok(md.includes("project:"), "la regla nueva del paquete del proyecto queda escrita");
 });
 
 test("ensureRagDir crea .docs-rag/.gitignore con * y es idempotente", () => {

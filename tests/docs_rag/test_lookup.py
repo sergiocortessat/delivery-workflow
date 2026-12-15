@@ -113,6 +113,22 @@ def test_resolve_package_finds_the_project_like_any_dependency(tmp_path):
     assert r[0]["ecosystem"] == "project" and r[0]["doc_type"] == "markdown"
 
 
+def test_project_results_carry_source_and_lines(tmp_path):
+    """Escenario 4: cada resultado del proyecto trae `source` y `lines`, y esas líneas del fichero contienen el trozo."""
+    readme = "# Demo\n\nHacer cosas bien.\n"
+    (tmp_path / "README.md").write_text(readme, encoding="utf-8")
+    inv = json.loads(json.dumps(PROJECT_INVENTORY))
+    inv["packages"]["project:demo"]["files"] = {"README.md": text_hash(readme)}
+    candidates = [{"package": "demo", "ecosystem": "project", "text": readme, "source": "README.md", "lines": [1, 3]}]
+    c, _ = docs_lookup(project(tmp_path, inv), candidates)
+    r = c.query_docs("project:demo", "hacer cosas bien")
+    assert len(r["results"]) == 1
+    result = r["results"][0]
+    assert result["source"] == "README.md" and result["lines"] == [1, 3]
+    lines = readme.splitlines(keepends=True)
+    assert "".join(lines[result["lines"][0] - 1 : result["lines"][1]]) == result["text"]
+
+
 def test_project_results_mark_the_changed_file_and_note_the_deleted_one(tmp_path):
     readme = "# Demo\n\nHacer cosas bien.\n"
     (tmp_path / "README.md").write_text(readme, encoding="utf-8")
