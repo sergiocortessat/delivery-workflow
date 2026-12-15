@@ -332,11 +332,15 @@ export function projectDocFiles(root) {
 // Huella del contenido de los ficheros del proyecto: es la `version` del paquete «project», para que
 // reindex_plan lo trate como cualquier paquete (mismo contenido → unchanged). Un fichero ilegible se
 // salta: el indexador avisa de él.
+// El indexador de Python lee los ficheros con CRLF ya convertido a LF y hashea ese texto: aquí se
+// normaliza igual antes de hashear.
+const lfText = (text) => text.replace(/\r\n/g, "\n");
+
 export function projectVersion(root, files) {
   const hash = createHash("sha256");
   for (const rel of files) {
     const text = readText(join(root, rel));
-    if (text !== null) hash.update(`${rel}\0${text}`);
+    if (text !== null) hash.update(`${rel}\0${lfText(text)}`);
   }
   return hash.digest("hex").slice(0, 16);
 }
@@ -916,7 +920,7 @@ function projectSummary(root, docFiles, inv) {
   let changed = 0;
   for (const [rel, digest] of indexed) {
     const text = readText(join(root, rel));
-    if (text === null || createHash("sha256").update(text).digest("hex") !== digest) changed++;
+    if (text === null || createHash("sha256").update(lfText(text)).digest("hex") !== digest) changed++;
   }
   return { files: docFiles.length, indexed: indexed.length, changed };
 }

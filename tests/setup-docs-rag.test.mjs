@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -322,6 +323,22 @@ test("indexState resume inventory.json y detecta el formato anterior", () => {
   assert.equal(s.indexed, 1);
   assert.equal(s.chunks, 10);
   assert.deepEqual(s.no_docs, [{ package: "rust", reason: "no hay" }]);
+});
+
+test("un fichero con CRLF indexado y sin tocar no cuenta como cambiado", () => {
+  const root = project();
+  const text = "# Guía\r\n\r\nTexto de prueba.\r\n";
+  write(root, "README.md", text);
+  const lf = text.replace(/\r\n/g, "\n");
+  const digest = createHash("sha256").update(lf).digest("hex"); // lo que guarda el indexador de Python
+  write(root, ".docs-rag/inventory.json", { collection: "docs_v2_x", updated: "hoy", packages: { "project:x": { package: "x", ecosystem: "project", status: "indexed", chunks: 1, files: { "README.md": digest } } } });
+  assert.deepEqual(indexState(root).project, { files: 1, indexed: 1, changed: 0 });
+  write(root, "README.md", text + "Más.\r\n");
+  assert.equal(indexState(root).project.changed, 1);
+  // La versión del paquete no depende de los finales de línea.
+  const a = projectVersion(root, ["README.md"]);
+  write(root, "README.md", (text + "Más.\r\n").replace(/\r\n/g, "\n"));
+  assert.equal(projectVersion(root, ["README.md"]), a);
 });
 
 test("checkRequirements traduce las respuestas de docker, ollama y uv", async () => {
