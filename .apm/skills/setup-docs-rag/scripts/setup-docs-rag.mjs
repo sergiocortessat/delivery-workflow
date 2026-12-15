@@ -2,8 +2,9 @@
 // RAG local de documentación: inventario con versiones, índice en Qdrant y MCP docs-rag.
 // El script escribe JSON y nunca pregunta: la skill habla con la persona.
 import { execFile as execFileCb, execFileSync, spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, renameSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, renameSync } from "node:fs";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
@@ -263,6 +264,83 @@ export function findManifests(root) {
   return found.map(({ rel, index }) => ({ rel, ...MANIFESTS[index] }));
 }
 
+// --- Documentación del propio proyecto ---
+
+// README.md en la raíz y los .md, .mdx y .rst de docs/ a cualquier profundidad. Fuera: .env*, lo que
+// deja apm install (carpetas ocultas y apm_modules/), .docs-rag/, AGENTS.md, CLAUDE.md y lo que pase
+// de 512 KB.
+export const MAX_DOC_BYTES = 512 * 1024;
+const DOC_EXTS = new Set([".md", ".mdx", ".rst"]);
+const RULE_FILES = new Set(["AGENTS.md", "CLAUDE.md"]);
+const DOC_GLOBS = [":(glob)README.md", ":(glob)docs/**/*.md", ":(glob)docs/**/*.mdx", ":(glob)docs/**/*.rst"];
+
+// Rutas (relativas a la raíz) de los ficheros de documentación que git conoce, a cualquier profundidad
+// y sin lo que .gitignore ignora. Devuelve null si la raíz no es un repositorio git o git no está.
+function gitProjectDocs(root) {
+  let out;
+  try {
+    out = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...DOC_GLOBS], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+  } catch {
+    return null;
+  }
+  return out.split("\0").filter(Boolean);
+}
+
+// Sin git: el mismo recorrido por carpetas que findManifests, que ya salta las ocultas y las de
+// dependencias o build.
+function walkProjectDocs(root) {
+  const files = [];
+  for (const dir of projectDirs(root)) {
+    if (dir === "") {
+      if (existsSync(join(root, "README.md"))) files.push("README.md");
+      continue;
+    }
+    if (dir !== "docs" && !dir.startsWith("docs/")) continue;
+    let entries = [];
+    try {
+      entries = readdirSync(join(root, dir), { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) if (e.isFile() && DOC_EXTS.has(extname(e.name))) files.push(`${dir}/${e.name}`);
+  }
+  return files;
+}
+
+export function projectDocFiles(root) {
+  const fromGit = gitProjectDocs(root);
+  const rels = fromGit ?? walkProjectDocs(root);
+  const files = [];
+  for (const rel of new Set(rels)) {
+    const name = rel.split("/").pop();
+    if (RULE_FILES.has(name) || /^\.env/.test(name)) continue;
+    let size;
+    try {
+      size = statSync(join(root, rel)).size;
+    } catch {
+      continue;
+    }
+    if (size <= MAX_DOC_BYTES) files.push(rel);
+  }
+  return files.sort();
+}
+
+// Huella del contenido de los ficheros del proyecto: es la `version` del paquete «project», para que
+// reindex_plan lo trate como cualquier paquete (mismo contenido → unchanged). Un fichero ilegible se
+// salta: el indexador avisa de él.
+export function projectVersion(root, files) {
+  const hash = createHash("sha256");
+  for (const rel of files) {
+    const text = readText(join(root, rel));
+    if (text !== null) hash.update(`${rel}\0${text}`);
+  }
+  return hash.digest("hex").slice(0, 16);
+}
+
 // --- Herramientas presentes ---
 
 export function toolsPresent(root, exists = existsSync) {
@@ -417,6 +495,8 @@ export function precedenceBlock() {
     "## Precedencia de documentación",
     "",
     "Toda dependencia indexada en el RAG local se consulta en `docs-rag`, el MCP de este proyecto. `context7` respalda lo que el índice no cubra.",
+    "",
+    "Para una pregunta sobre la documentación del propio proyecto, primero `query_docs` con el paquete `project:<nombre del repositorio>` y después se lee del fichero `source` el rango de `lines` que devuelve.",
     "",
     "Quien consulte `context7` con `docs-rag` activo dice en su respuesta qué paquete consultó y por qué: no está indexado, la versión indexada es distinta a la del proyecto o no tiene documentación descargable. Si el motivo es que el índice está desactualizado, recomienda lanzar `/setup-docs-rag`, cuyo `apply` solo indexa lo que cambió.",
     PRECEDENCE_END,
@@ -740,8 +820,9 @@ export function detectRuntimes(root) {
 
 // --- Inventario ---
 
-// Dependencias directas con versión, descartes y runtimes, sobre la búsqueda de manifiestos de esta skill.
-export function buildInventory({ root, profiles = loadProfiles() }) {
+// Dependencias directas con versión, descartes, runtimes y los ficheros de documentación del propio
+// proyecto, sobre la búsqueda de manifiestos de esta skill.
+export function buildInventory({ root, profiles = loadProfiles(), withProject = true }) {
   const warnings = [];
   const manifests = [];
   const byKey = new Map();
@@ -794,7 +875,10 @@ export function buildInventory({ root, profiles = loadProfiles() }) {
   }
   const { runtimes, warnings: runtimeWarnings } = detectRuntimes(root);
   const dependencies = [...byKey.values()].filter((d) => !d.skip);
-  return { manifests, dependencies, runtimes, discarded, warnings: [...warnings, ...runtimeWarnings] };
+  // El paquete del proyecto se llama como la carpeta del repositorio. Sin ficheros válidos, la clave no aparece.
+  const docFiles = withProject ? projectDocFiles(root) : [];
+  const project = docFiles.length ? { package: basename(root), ecosystem: "project", files: docFiles } : null;
+  return { manifests, dependencies, runtimes, ...(project ? { project } : {}), discarded, warnings: [...warnings, ...runtimeWarnings] };
 }
 
 // --- Requisitos y estado ---
@@ -822,23 +906,46 @@ export async function checkRequirements(run = tryRun) {
   };
 }
 
+// Resumen del paquete del proyecto: los ficheros que se indexarían y, con índice, los indexados y los
+// que cambiaron desde entonces, comparando los hashes por fichero del inventario con el disco. Sin
+// ficheros válidos ni resto en el inventario, la clave no aparece.
+function projectSummary(root, docFiles, inv) {
+  const entry = inv ? Object.values(inv.packages ?? {}).find((p) => p?.ecosystem === "project" && p.status === "indexed") : null;
+  if (!docFiles.length && !entry) return null;
+  const indexed = entry ? Object.entries(entry.files ?? {}) : [];
+  let changed = 0;
+  for (const [rel, digest] of indexed) {
+    const text = readText(join(root, rel));
+    if (text === null || createHash("sha256").update(text).digest("hex") !== digest) changed++;
+  }
+  return { files: docFiles.length, indexed: indexed.length, changed };
+}
+
 export function indexState(root) {
+  const docFiles = projectDocFiles(root);
+  const withProject = (state, inv = null) => {
+    const project = projectSummary(root, docFiles, inv);
+    return project ? { ...state, project } : state;
+  };
   const text = readText(join(root, RAG_DIR, INVENTORY_FILE));
   if (text === null) {
-    if (readText(join(root, RAG_DIR, LEGACY_INVENTORY_FILE)) !== null) return { exists: false, legacy: true };
-    return { exists: false };
+    if (readText(join(root, RAG_DIR, LEGACY_INVENTORY_FILE)) !== null) return withProject({ exists: false, legacy: true });
+    return withProject({ exists: false });
   }
   try {
     const inv = JSON.parse(text);
     const packages = Object.values(inv.packages ?? {});
-    return {
-      exists: true,
-      collection: inv.collection,
-      updated: inv.updated,
-      indexed: packages.filter((p) => p.status === "indexed").length,
-      no_docs: packages.filter((p) => p.status === "no_docs").map((p) => ({ package: p.package, reason: p.reason })),
-      chunks: packages.reduce((n, p) => n + (p.chunks ?? 0), 0),
-    };
+    return withProject(
+      {
+        exists: true,
+        collection: inv.collection,
+        updated: inv.updated,
+        indexed: packages.filter((p) => p.status === "indexed").length,
+        no_docs: packages.filter((p) => p.status === "no_docs").map((p) => ({ package: p.package, reason: p.reason })),
+        chunks: packages.reduce((n, p) => n + (p.chunks ?? 0), 0),
+      },
+      inv,
+    );
   } catch {
     return { exists: true, error: `${RAG_DIR}/${INVENTORY_FILE} no es un JSON válido.` };
   }
@@ -912,34 +1019,37 @@ export function ensureRagDir(root) {
 }
 
 // Petición para el indexador: lo que hay que tener indexado. libs limita las dependencias a las confirmadas.
-export function buildRequest(inventory, { libs = [], withRuntimes = true } = {}) {
+// El paquete del proyecto lleva su `version` (huella del contenido) para que reindex_plan lo trate como
+// cualquier paquete; --no-project lo omite y lo que hubiera indexado de él queda en delete.
+export function buildRequest(inventory, { libs = [], withRuntimes = true, withProject = true, root = null } = {}) {
   const wanted = libs.length ? new Set(libs) : null;
   const deps = inventory.dependencies.filter((d) => d.version && (!wanted || wanted.has(d.package)));
   const runtimes = withRuntimes ? inventory.runtimes : [];
-  return {
-    packages: [...runtimes, ...deps].map(({ package: name, ecosystem, version, origin, source, runtime }) => ({ package: name, ecosystem, version, origin, source, runtime })),
-  };
+  const packages = [...runtimes, ...deps].map(({ package: name, ecosystem, version, origin, source, runtime }) => ({ package: name, ecosystem, version, origin, source, runtime }));
+  if (withProject && inventory.project && root) packages.push({ ...inventory.project, version: projectVersion(root, inventory.project.files), runtime: false });
+  return { packages };
 }
 
 // --- Órdenes ---
 
 export const USAGE = [
   "Uso: setup-docs-rag.mjs <detect|apply|reset> [opciones]",
-  "  detect        Inventario (dependencias con versión, runtimes, descartes), requisitos, índice y registro de docs-rag en la config del proyecto (JSON).",
+  "  detect        Inventario (dependencias con versión, runtimes, documentos del proyecto, descartes), requisitos, índice y registro de docs-rag en la config del proyecto (JSON).",
   "  apply         Arranca Qdrant, descarga el modelo, instala el MCP en .docs-rag/, indexa lo que haya cambiado, registra docs-rag en la config del proyecto y escribe el bloque de precedencia.",
   "  reset         Quita el MCP docs-rag de la config del proyecto y retira el bloque de precedencia. Con --drop-index borra también la colección y .docs-rag/.",
-  "Opciones: --libs a,b,c  --no-runtimes  --target opencode|cursor|claude|codex  --drop-index  --root RUTA",
+  "Opciones: --libs a,b,c  --no-runtimes  --no-project  --target opencode|cursor|claude|codex  --drop-index  --root RUTA",
 ].join("\n");
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
-  const opts = { command, root: null, target: null, libs: [], withRuntimes: true, dropIndex: false };
+  const opts = { command, root: null, target: null, libs: [], withRuntimes: true, withProject: true, dropIndex: false };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === "--root") opts.root = rest[++i];
     else if (a === "--target") opts.target = rest[++i];
     else if (a === "--libs") opts.libs = [...new Set([...opts.libs, ...parseLibs(rest[++i])])];
     else if (a === "--no-runtimes") opts.withRuntimes = false;
+    else if (a === "--no-project") opts.withProject = false;
     else if (a === "--drop-index") opts.dropIndex = true;
     else throw new SetupDocsRagError(`Argumento desconocido: ${a}\n${USAGE}`, 2);
   }
@@ -960,9 +1070,9 @@ function selectTools(opts, root) {
   return [opts.target];
 }
 
-export async function detect({ root, tools, run = tryRun }) {
+export async function detect({ root, tools, withProject = true, run = tryRun }) {
   return {
-    inventory: buildInventory({ root }),
+    inventory: buildInventory({ root, withProject }),
     requirements: await checkRequirements(run),
     index: indexState(root),
     tools: tools.map((tool) => ({ tool, name: TOOLS[tool].name, configFile: projectFile(tool), registered: docsRagRegistered(root, tool) })),
@@ -1065,12 +1175,12 @@ export function registerTools({ root, tools }) {
   });
 }
 
-export async function apply({ root, tools, libs, withRuntimes }) {
+export async function apply({ root, tools, libs, withRuntimes, withProject = true }) {
   const req = await checkRequirements();
   const faltan = ["docker", "ollama", "uv"].filter((k) => !req[k].ok);
   if (faltan.length) throw new SetupDocsRagError(`Faltan requisitos: ${faltan.map((k) => req[k].detail).join(" ")} No se ha tocado nada.`, 3);
-  const inventory = buildInventory({ root });
-  const request = buildRequest(inventory, { libs, withRuntimes });
+  const inventory = buildInventory({ root, withProject });
+  const request = buildRequest(inventory, { libs, withRuntimes, withProject, root });
   ensureRagDir(root);
   writeFileSync(join(root, RAG_DIR, REQUEST_FILE), `${JSON.stringify(request, null, 2)}\n`);
   const qdrant = await ensureQdrant();
@@ -1116,9 +1226,9 @@ export async function run(argv) {
   const root = await resolveRoot(opts);
   const tools = selectTools(opts, root);
   if (tools.length === 0) throw new SetupDocsRagError("No hay carpetas de agentes en este proyecto (.opencode/agents, .cursor/agents, .claude/agents, .codex/agents). Ejecuta apm install antes.", 3);
-  if (opts.command === "detect") return JSON.stringify(await detect({ root, tools }), null, 2);
+  if (opts.command === "detect") return JSON.stringify(await detect({ root, tools, withProject: opts.withProject }), null, 2);
   if (opts.command === "reset") return JSON.stringify(await reset({ root, tools, dropIndex: opts.dropIndex }), null, 2);
-  return JSON.stringify(await apply({ root, tools, libs: opts.libs, withRuntimes: opts.withRuntimes }), null, 2);
+  return JSON.stringify(await apply({ root, tools, libs: opts.libs, withRuntimes: opts.withRuntimes, withProject: opts.withProject }), null, 2);
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
