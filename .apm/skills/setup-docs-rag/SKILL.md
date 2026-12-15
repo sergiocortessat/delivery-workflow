@@ -87,7 +87,7 @@ Tiene dos herramientas, con el mismo flujo que Context7:
 - `resolve_package(name)`: los paquetes indexados que coinciden (`packages`), cada uno con `package` (`ecosystem:package`; `project:<nombre>` para los documentos del propio proyecto), `version`, `status`, `doc_type` y los `filters` que admite. Si un paquete no tiene documentación, devuelve `no_docs` con el motivo.
 - `query_docs(package, question, filters?, k=4)`:
   - Busca 20 candidatos del paquete y los reordena con MiniLM-L6.
-  - Devuelve en `results` los `k` mejores, cada uno con `source`, `text`, `heading_path`, `rerank_score` y sus metadatos (`has_code`, `deprecated`, `symbols`…). Cada resultado lleva además `lines` (primera y última línea del trozo sobre el fichero indexado): con el paquete del proyecto, lee del fichero `source` ese rango con `read`.
+  - Devuelve en `results` los `k` mejores, cada uno con `source`, `text`, `heading_path`, `rerank_score` y sus metadatos (`has_code`, `deprecated`, `symbols`…). Cada resultado lleva además `lines` (primera y última línea del trozo sobre el fichero indexado): con el paquete del proyecto, lee del fichero `source` ese rango con `read`. En los ficheros `.rst` del proyecto `lines` es `null`, porque el texto indexado es una conversión que no se corresponde línea a línea con el fichero: localiza el pasaje con `grep -n` sobre `source`.
   - Con el paquete del proyecto, un fichero que cambió desde el indexado marca `stale: true` en sus resultados (léelo con `grep -n` y `read` como siempre) y uno borrado se omite, con el aviso en `notes`.
   - Si los `filters` no dejan ningún candidato con puntuación ≥ 0, repite sin ellos y devuelve `filtered: false`.
 

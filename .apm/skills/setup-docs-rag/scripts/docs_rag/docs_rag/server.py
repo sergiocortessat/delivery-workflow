@@ -48,7 +48,8 @@ def query_docs(package: str, question: str, filters: dict | None = None, k: int 
     filters: optional, only the ones resolve_package returned (for example {"symbols":
     "asyncio.timeout"} or {"deprecated": false}).
     Each result carries source and lines (first and last line of the chunk), so you can read exactly
-    that range of the file. For the project package, a result with stale: true means the file changed
+    that range of the file. For .rst files of the project package lines is null (the indexed text is a
+    conversion, not the file): locate the passage with grep -n on source. For the project package, a result with stale: true means the file changed
     after indexing: read the current file around that heading instead of trusting the text. A file
     deleted after indexing is left out of the results and notes says so.
     Check that the first chunk names the API you asked about; if not, ask again with the exact name.
