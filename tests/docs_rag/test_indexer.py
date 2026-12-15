@@ -196,3 +196,46 @@ def test_migrates_the_legacy_index(tmp_path):
     assert not (folder / "inventario.json").exists() and not (folder / "peticion.json").exists()
     assert r["indexed"] == ["npm:zustand"] and r["collection"].startswith("docs_v2_")
     assert any("docs_viejo" in a for a in r["warnings"])
+
+
+def _project_payloads(root, files):
+    store = FakeStore()
+    request_data(root, [{"package": "demo", "ecosystem": "project", "version": "v1", "files": files}])
+    index_project(root, http=FakeHttp({}), store=store, embedder=FakeEmbedder())
+    return [p["payload"] for p in store.points.values()]
+
+
+def _assert_lines_point_at_the_file(root, payloads, source):
+    file_lines = (root / source).read_text(encoding="utf-8").splitlines()
+    mine = [p for p in payloads if p["source"] == source]
+    assert len(mine) > 1
+    for payload in mine:
+        first, last = payload["lines"]
+        assert "\n".join(file_lines[first - 1 : last]).strip() == payload["text"].strip()
+
+
+def test_lines_of_a_markdown_file_count_on_the_file(tmp_path):
+    body = "\n\n\n".join(f"## Sección {i}\n\n" + f"palabra{i} " * 60 for i in range(4))
+    (tmp_path / "guia.md").write_text("\n# Guía\n\n\n\n" + body + "\n", encoding="utf-8")
+    payloads = _project_payloads(tmp_path, ["guia.md"])
+    _assert_lines_point_at_the_file(tmp_path, payloads, "guia.md")
+
+
+def test_lines_of_an_mdx_file_with_frontmatter_count_on_the_file(tmp_path):
+    body = "\n\n".join(f"## Sección {i}\n\n" + f"palabra{i} " * 60 for i in range(4))
+    (tmp_path / "pagina.mdx").write_text("---\ntitle: Página\n---\n\nimport X from './x'\n\n# Página\n\n" + body + "\n", encoding="utf-8")
+    payloads = _project_payloads(tmp_path, ["pagina.mdx"])
+    _assert_lines_point_at_the_file(tmp_path, payloads, "pagina.mdx")
+
+
+def test_lines_of_a_crlf_markdown_file_count_on_the_file(tmp_path):
+    body = "\n\n".join(f"## Sección {i}\n\n" + f"palabra{i} " * 60 for i in range(4))
+    (tmp_path / "win.md").write_bytes(("\n# Guía\n\n" + body + "\n").replace("\n", "\r\n").encode("utf-8"))
+    payloads = _project_payloads(tmp_path, ["win.md"])
+    _assert_lines_point_at_the_file(tmp_path, payloads, "win.md")
+
+
+def test_an_rst_project_file_has_no_lines(tmp_path):
+    (tmp_path / "guia.rst").write_text("Guía\n====\n\n" + "texto " * 40 + "\n", encoding="utf-8")
+    payloads = _project_payloads(tmp_path, ["guia.rst"])
+    assert payloads and all(p["lines"] is None for p in payloads)

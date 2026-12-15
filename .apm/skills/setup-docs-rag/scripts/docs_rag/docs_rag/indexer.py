@@ -77,15 +77,24 @@ def prepare(doc: sources.Documentation) -> tuple[str, dict[str, str]]:
     return detect_doc_type(md, doc.hint), md
 
 
+_RAW_SUFFIXES = (".md", ".mdx", ".markdown")
+
+
 def prepare_project(doc: sources.Documentation) -> tuple[str, dict[str, str]]:
     """Markdown de cada fichero del proyecto con su ruta original como clave.
 
     Sin `is_reference` ni `remove_repeated`: los ficheros los elige detect y son texto original,
     no páginas generadas; la ruta no se renombra para que quien consulta pueda abrir el fichero.
+    Markdown y MDX se trocean tal como están en el disco (solo CRLF → LF), sin `clean_md` ni
+    `mdx_to_md`, para que `lines` cuente sobre el fichero. Un .rst se convierte y sus líneas no
+    se corresponden con las del fichero (`chunks_for` deja `lines` en null).
     """
     md: dict[str, str] = {}
     for file_path, text in doc.files.items():
-        _, content = to_markdown(file_path, text)
+        if file_path.lower().endswith(_RAW_SUFFIXES):
+            content = text.replace("\r\n", "\n")
+        else:
+            _, content = to_markdown(file_path, text)
         if content.strip():
             md[file_path] = content
     return detect_doc_type(md, doc.hint), md
@@ -103,7 +112,7 @@ def chunks_for(p: dict, doc_type: str, md: dict[str, str]) -> list[dict]:
                 "ecosystem": p["ecosystem"],
                 "doc_type": doc_type,
                 "source": source,
-                "lines": f["lines"],
+                "lines": None if p["ecosystem"] == "project" and not source.lower().endswith(_RAW_SUFFIXES) else f["lines"],
                 "heading_path": f["heading_path"],
                 "text": f["text"],
                 **chunk_metadata(doc_type, f["text"], doc_file),
