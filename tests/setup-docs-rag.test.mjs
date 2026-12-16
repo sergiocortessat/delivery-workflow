@@ -33,6 +33,7 @@ import {
   PRECEDENCE_START,
   PRECEDENCE_END,
   reindex,
+  projectSummary,
 } from "../.apm/skills/setup-docs-rag/scripts/setup-docs-rag.mjs";
 
 function project(tools = ["claude"]) {
@@ -345,7 +346,7 @@ test("un fichero con CRLF indexado y sin tocar no cuenta como cambiado", () => {
   const lf = text.replace(/\r\n/g, "\n");
   const digest = createHash("sha256").update(lf).digest("hex"); // lo que guarda el indexador de Python
   write(root, ".docs-rag/inventory.json", { collection: "docs_v2_x", updated: "hoy", packages: { "project:x": { package: "x", ecosystem: "project", status: "indexed", chunks: 1, files: { "README.md": digest } } } });
-  assert.deepEqual(indexState(root).project, { files: 1, indexed: 1, changed: 0 });
+  assert.deepEqual(indexState(root).project, { files: 1, indexed: 1, changed: 0, new: 0 });
   write(root, "README.md", text + "Más.\r\n");
   assert.equal(indexState(root).project.changed, 1);
   // La versión del paquete no depende de los finales de línea.
@@ -539,3 +540,36 @@ test("reindex con Qdrant u Ollama caídos lo anota, sale con 0 y no lanza el ind
   assert.match((await reindex({ root, run: okProbes.run, fetchImpl: okProbes.fetchImpl })).reason, /inventory\.json no es un JSON válido/);
 });
 
+
+test("projectSummary cuenta los ficheros nuevos", () => {
+  const root = project();
+  write(root, "README.md", "# Demo\n");
+  write(root, "docs/uno.md", "# Uno\n");
+  const files = projectDocFiles(root);
+  assert.equal(projectSummary(root, files, null).new, files.length, "sin entrada del proyecto, new es files");
+  const inv = { packages: { "project:x": { package: "x", ecosystem: "project", status: "indexed", files: { "README.md": digest("# Demo\n") } } } };
+  assert.deepEqual(projectSummary(root, files, inv), { files: 2, indexed: 1, changed: 0, new: 1 });
+});
+
+test("reindex anota fallido y sale con 0", async () => {
+  const root = project();
+  write(root, "README.md", "# Demo\n");
+  write(root, ".docs-rag/inventory.json", { packages: { "project:x": { package: "x", ecosystem: "project", status: "indexed", files: { "README.md": digest("# vieja\n") } } } });
+  write(root, ".docs-rag/request.json", { packages: [{ package: "x", ecosystem: "project", files: ["README.md"], version: "v", runtime: false }] });
+  const bin = join(root, "_uvbin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "uv"), "#!/bin/sh\necho roto >&2\nexit 1\n");
+  chmodSync(join(bin, "uv"), 0o755);
+  const pathOriginal = process.env.PATH;
+  process.env.PATH = `${bin}:${pathOriginal}`;
+  let estado;
+  try {
+    estado = await reindex({ root, trigger: "commit", run: okProbes.run, fetchImpl: okProbes.fetchImpl });
+  } finally {
+    process.env.PATH = pathOriginal;
+  }
+  assert.equal(estado.outcome, "failed");
+  assert.match(readFileSync(join(root, ".docs-rag/reindex.log"), "utf8"), / commit fallido: .+\n$/);
+  assert.equal(JSON.parse(readFileSync(join(root, ".docs-rag/reindex.state"), "utf8")).outcome, "failed");
+  assert.ok(!existsSync(join(root, ".docs-rag/reindex.lock")));
+});

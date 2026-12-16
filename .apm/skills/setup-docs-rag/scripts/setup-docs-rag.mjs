@@ -955,7 +955,8 @@ export function projectSummary(root, docFiles, inv) {
     const text = readText(join(root, rel));
     if (text === null || createHash("sha256").update(lfText(text)).digest("hex") !== digest) changed++;
   }
-  return { files: docFiles.length, indexed: indexed.length, changed };
+  const known = entry?.files ?? {};
+  return { files: docFiles.length, indexed: indexed.length, changed, new: docFiles.filter((rel) => !(rel in known)).length };
 }
 
 // Último reindexado automático, si lo hubo: lo escribe `reindex` en .docs-rag/reindex.state y detect
@@ -1312,9 +1313,17 @@ function recordReindex(ragDir, { trigger, outcome, files = null, reason = null }
 // tampoco reintenta las dependencias que fallaron (las no_docs por red): desde un hook, cero descargas.
 // No arranca servicios (probeServices solo comprueba), no reinstala .docs-rag/app y no escribe nada
 // fuera de .docs-rag/: ni configs, ni AGENTS.md, ni el bloque de precedencia. Todo lo que se salta se
-// anota en el log y sale con 0.
+// anota en el log y sale con 0, también cualquier excepción tras abrir .docs-rag/.
 export async function reindex({ root, trigger = "manual", run = tryRun, fetchImpl = fetch }) {
   const ragDir = ensureRagDir(root);
+  try {
+    return await reindexRun({ root, trigger, run, fetchImpl, ragDir });
+  } catch (e) {
+    return recordReindex(ragDir, { trigger, outcome: "failed", reason: e.message });
+  }
+}
+
+async function reindexRun({ root, trigger, run, fetchImpl, ragDir }) {
   const skip = (reason) => recordReindex(ragDir, { trigger, outcome: "skipped", reason });
   const docFiles = projectDocFiles(root);
   const invText = readText(join(ragDir, INVENTORY_FILE));
@@ -1374,13 +1383,8 @@ export async function reindex({ root, trigger = "manual", run = tryRun, fetchImp
     const packages = request.packages.map((p) => (p && p.ecosystem === "project" ? newEntry : p));
     if (!packages.includes(newEntry)) packages.push(newEntry);
     writeAtomic(join(ragDir, REQUEST_FILE), `${JSON.stringify({ ...request, packages }, null, 2)}\n`);
-    try {
-      const index = await runIndexer(root, ["--project-only"]);
-      return { ...recordReindex(ragDir, { trigger, outcome: "reindexed", files: { added, changed, deleted } }), index };
-    } catch (e) {
-      recordReindex(ragDir, { trigger, outcome: "failed", reason: e.message });
-      throw e;
-    }
+    const index = await runIndexer(root, ["--project-only"]);
+    return { ...recordReindex(ragDir, { trigger, outcome: "reindexed", files: { added, changed, deleted } }), index };
   } finally {
     rmSync(lockPath, { force: true });
   }
