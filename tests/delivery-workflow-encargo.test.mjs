@@ -662,6 +662,49 @@ test("skill_no_nombra_reporte_para_review_pr_ni_revisores", () => {
   assert.doesNotMatch(skill, /revisores de pull request tienen su propio/i);
 });
 
+test("validacion_resuelve_documentacion_antes_de_la_primera_ronda", () => {
+  const validacion = readFileSync(SKILL, "utf8").split("2. **Validación:**")[1]?.split("3. **Procesamiento:**")[0] ?? "";
+  const lines = validacion.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^\s*- /.test(line) && line.includes("Documentación:"));
+  assert.ok(start !== -1, "Validación tiene la viñeta de Documentación:");
+  const block = [];
+  for (let i = start; i < lines.length; i++) {
+    if (i > start && /^   - /.test(lines[i])) break;
+    block.push(lines[i]);
+  }
+  const text = block.join("\n");
+
+  // Alcance: solo antes de la primera ronda de código; documentación sola pasa.
+  assert.match(text, /antes de la primera ronda de código/i);
+  assert.match(text, /solo cambian documentación|solo de documentación/);
+  assert.match(text, /pasan sin esta compuerta/);
+
+  // Context7: una sola pregunta, escritura dentro de los delimitadores y parada dura ante rechazo.
+  assert.match(text, /Context7:/);
+  assert.match(text, /una sola vez/);
+  assert.match(text, /confirmación/);
+  assert.match(text, /<!-- delivery-workflow:context7 -->/);
+  assert.match(text, /<!-- \/delivery-workflow:context7 -->/);
+  assert.match(text, /AGENTS\.md/);
+  assert.match(text, /CLAUDE\.md/);
+  assert.match(text, /con un no|rechaz/i);
+  assert.match(text, /sin escape|parada dura/);
+  assert.match(text, /una línea/);
+  assert.match(text, /qué falta/);
+
+  // RAG: oferta con confirmación propia, sin reindexado desatendido, y parada si queda pendiente.
+  assert.match(text, /RAG:/);
+  assert.match(text, /docs-rag` registrado/);
+  assert.match(text, /\/setup-docs-rag/);
+  assert.match(text, /confirmación propia/);
+  assert.match(text, /nunca reindexa desatendido|no reindexes/);
+  assert.match(text, /sin resolver/);
+  assert.match(text, /no empieces el código|no empieza el código/);
+
+  // Convención de herramienta activa: sin listas de las cuatro herramientas.
+  assert.doesNotMatch(text, /opencode[^\n]*Cursor[^\n]*Codex/i);
+});
+
 test("skills_sin_parrafo_de_cuatro_herramientas", () => {
   const skillsRoot = join(root, ".apm", "skills");
   const toolPaths = join(skillsRoot, "delivery-workflow", "references", "tool-paths.md");

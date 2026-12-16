@@ -197,6 +197,33 @@ test("check_status_escribe_la_linea_reglas", () => {
   assert.equal(run.status, 0, run.stderr);
 });
 
+const validacionOrquestador = () => {
+  const skill = read(".apm/skills/delivery-workflow/SKILL.md");
+  const validacion = skill.slice(skill.indexOf("2. **Validación:**"), skill.indexOf("3. **Procesamiento:**"));
+  assert.ok(validacion.length > 0, "existe la sección Validación");
+  return validacion;
+};
+
+test("el_orquestador_para_sin_constitucion_en_cualquier_momento", () => {
+  const validacion = validacionOrquestador();
+  const bullet = validacion
+    .split(/\r?\n/)
+    .find((line) => /^\s*- /.test(line) && /Constitución:/.test(line));
+  assert.ok(bullet, "Validación tiene la viñeta de Constitución:");
+  assert.match(bullet, /no dice `hecha`|`ausente`/, "condición: la constitución no está hecha");
+  assert.match(bullet, /cualquier momento/, "aplica en cualquier momento del flujo");
+  assert.match(bullet, /antes de crear la issue/, "para antes de crear la issue");
+  assert.match(bullet, /rama/, "no crea la rama");
+  assert.match(bullet, /pull request/, "no crea la pull request");
+  assert.match(bullet, /subagente|continuar una tarea/, "no lanza subagentes ni continúa tareas");
+  assert.match(bullet, /\/setup-constitution/, "indica /setup-constitution");
+  assert.match(bullet, /motivo/, "enseña el motivo");
+  assert.match(bullet, /artefactos/, "la compuerta depende de los artefactos");
+  assert.match(bullet, /no de haber ejecutado la skill/, "no depende de haber ejecutado la skill");
+  assert.doesNotMatch(bullet, /CLAUDE\.md/, "CLAUDE.md no participa en la compuerta de constitución");
+  assert.ok(validacion.indexOf("Constitución:") < validacion.indexOf("Antes de crear la issue"));
+});
+
 test("el_orquestador_para_sin_reglas_activas", () => {
   const skill = read(".apm/skills/delivery-workflow/SKILL.md");
   const validacion = skill.slice(skill.indexOf("2. **Validación:**"), skill.indexOf("3. **Procesamiento:**"));
