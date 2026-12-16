@@ -13,7 +13,7 @@ Desde la raíz del repo git; la carpeta de esta skill es la de este `SKILL.md` (
 
 #### Especificación de Argumentos
 
-- `--gates` (opcional, repetible): añade `Constitución:` y `Documentación:`. Sin él no salen. Otro argumento sale con código 2 y error en stderr.
+- `--gates` (opcional): añade `Constitución:`, `Documentación:` y `RAG del proyecto:`. Sin él no salen. Otro argumento sale con código 2 y error en stderr.
 
 #### Reglas de Invocación Críticas
 
