@@ -390,6 +390,17 @@ fi
 
 hooks_line
 
+# RAG local: la línea `RAG:` solo existe con .docs-rag/inventory.json en la raíz. Nunca para el script.
+if [[ -f "$root/.docs-rag/inventory.json" ]]; then
+  rag_script="$(dirname "${BASH_SOURCE[0]}")/rag-status.mjs"
+  if command -v node >/dev/null 2>&1 && [[ -f "$rag_script" ]]; then
+    rag=$(node "$rag_script" --root "$root" 2>/dev/null) || rag=""
+  else
+    rag=""
+  fi
+  echo "RAG: ${rag:-no se pudo comprobar (falta Node o el script rag-status.mjs)}"
+fi
+
 # Reglas del ciclo: si el hook de reglas está registrado en la herramienta activa. Nunca para el script.
 rules_script="$(dirname "${BASH_SOURCE[0]}")/rules-status.mjs"
 rules=""
