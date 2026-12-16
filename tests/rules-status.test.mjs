@@ -197,6 +197,42 @@ test("check_status_escribe_la_linea_reglas", () => {
   assert.equal(run.status, 0, run.stderr);
 });
 
+const validacionOrquestador = () => {
+  const skill = read(".apm/skills/delivery-workflow/SKILL.md");
+  const validacion = skill.slice(skill.indexOf("2. **Validación:**"), skill.indexOf("3. **Procesamiento:**"));
+  assert.ok(validacion.length > 0, "existe la sección Validación");
+  return validacion;
+};
+
+test("el_orquestador_para_sin_constitucion_en_cualquier_momento", () => {
+  const validacion = validacionOrquestador();
+  const bullet = validacion
+    .split(/\r?\n/)
+    .find((line) => /^\s*- /.test(line) && /Constitución:/.test(line));
+  assert.ok(bullet, "Validación tiene la viñeta de Constitución:");
+  assert.match(bullet, /no dice `hecha`|`ausente`/, "condición: la constitución no está hecha");
+  assert.match(bullet, /cualquier momento/, "aplica en cualquier momento del flujo");
+  assert.match(bullet, /antes de crear la issue/, "para antes de crear la issue");
+  assert.match(bullet, /rama/, "no crea la rama");
+  assert.match(bullet, /pull request/, "no crea la pull request");
+  assert.match(bullet, /subagente|continuar una tarea/, "no lanza subagentes ni continúa tareas");
+  assert.match(bullet, /references\/gates\.md/, "enlaza la referencia de compuertas");
+  assert.ok(validacion.indexOf("Constitución:") < validacion.indexOf("Antes de crear la issue"));
+
+  // El detalle (motivo, paso, artefactos y CLAUDE.md fuera) vive en references/gates.md, sección «## Constitución».
+  const gates = read(".apm/skills/delivery-workflow/references/gates.md");
+  const section = gates.split(/^## Constitución\s*$/m)[1]?.split(/^## /m)[0] ?? "";
+  assert.ok(section.length > 0, "references/gates.md tiene la sección ## Constitución");
+  assert.match(section, /\/setup-constitution/, "indica /setup-constitution");
+  assert.match(section, /motivo/, "enseña el motivo");
+  assert.match(section, /artefactos/, "la compuerta depende de los artefactos");
+  assert.match(section, /no de haber ejecutado la skill/, "no depende de haber ejecutado la skill");
+  assert.match(section, /en cualquier momento/, "aplica en cualquier momento del flujo");
+  assert.match(section, /antes de crear la issue/, "para antes de crear la issue");
+  assert.match(section, /subagente/, "no lanza subagentes");
+  assert.doesNotMatch(section, /CLAUDE\.md/, "CLAUDE.md no participa en la compuerta de constitución");
+});
+
 test("el_orquestador_para_sin_reglas_activas", () => {
   const skill = read(".apm/skills/delivery-workflow/SKILL.md");
   const validacion = skill.slice(skill.indexOf("2. **Validación:**"), skill.indexOf("3. **Procesamiento:**"));
