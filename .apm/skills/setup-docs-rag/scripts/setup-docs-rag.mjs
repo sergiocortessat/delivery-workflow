@@ -1308,9 +1308,11 @@ function recordReindex(ragDir, { trigger, outcome, files = null, reason = null }
 // (projectDocFiles), la decisión sale de projectSummary (los ficheros que ya no están cuentan como
 // cambiados) y la versión nueva, de projectVersion: sin cambios no conecta con Qdrant ni con Ollama.
 // Las dependencias y runtimes se toman de .docs-rag/request.json tal como están y solo se reescribe la
-// entrada del proyecto: no se borra ni se toca lo demás. No arranca servicios (probeServices solo
-// comprueba), no reinstala .docs-rag/app y no escribe nada fuera de .docs-rag/: ni configs, ni AGENTS.md,
-// ni el bloque de precedencia. Todo lo que se salta se anota en el log y sale con 0.
+// entrada del proyecto: no se borra ni se toca lo demás. El indexador va con --project-only, así que
+// tampoco reintenta las dependencias que fallaron (las no_docs por red): desde un hook, cero descargas.
+// No arranca servicios (probeServices solo comprueba), no reinstala .docs-rag/app y no escribe nada
+// fuera de .docs-rag/: ni configs, ni AGENTS.md, ni el bloque de precedencia. Todo lo que se salta se
+// anota en el log y sale con 0.
 export async function reindex({ root, trigger = "manual", run = tryRun, fetchImpl = fetch }) {
   const ragDir = ensureRagDir(root);
   const skip = (reason) => recordReindex(ragDir, { trigger, outcome: "skipped", reason });
@@ -1366,13 +1368,14 @@ export async function reindex({ root, trigger = "manual", run = tryRun, fetchImp
       const text = readText(join(root, rel));
       if (text === null || createHash("sha256").update(lfText(text)).digest("hex") !== digest) changed++;
     }
-    // Solo la entrada del proyecto: las dependencias y runtimes quedan tal como estaban.
+    // Solo la entrada del proyecto: las dependencias y runtimes quedan tal como estaban, y el
+    // indexador no reintentará en no_docs las descargas que fallaron.
     const newEntry = { package: entry.package, ecosystem: "project", files: docFiles, version: projectVersion(root, docFiles), runtime: false };
     const packages = request.packages.map((p) => (p && p.ecosystem === "project" ? newEntry : p));
     if (!packages.includes(newEntry)) packages.push(newEntry);
     writeAtomic(join(ragDir, REQUEST_FILE), `${JSON.stringify({ ...request, packages }, null, 2)}\n`);
     try {
-      const index = await runIndexer(root);
+      const index = await runIndexer(root, ["--project-only"]);
       return { ...recordReindex(ragDir, { trigger, outcome: "reindexed", files: { added, changed, deleted } }), index };
     } catch (e) {
       recordReindex(ragDir, { trigger, outcome: "failed", reason: e.message });

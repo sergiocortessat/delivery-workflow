@@ -3,6 +3,9 @@
 Solo toca lo que cambió (reindex_plan); el paquete del propio proyecto (ecosistema «project») va
 fichero a fichero: se embeben los ficheros cuyo hash cambió y se borran por fichero los que
 desaparecieron. El progreso va a stderr y el resumen JSON a stdout.
+
+Con --project-only se trabaja únicamente con el paquete del proyecto: las demás entradas quedan
+intactas en el inventario y en Qdrant, también las que están en no_docs (que el plan reintentaría).
 """
 
 from __future__ import annotations
@@ -188,7 +191,7 @@ def migrate_legacy_format(folder: Path, collection: str, open_store=QdrantStore)
     return old
 
 
-def index_project(root: Path, *, http=sources.http_real, store=None, embedder=None, token: str | None = None, open_store=QdrantStore) -> dict:
+def index_project(root: Path, *, http=sources.http_real, store=None, embedder=None, token: str | None = None, open_store=QdrantStore, project_only: bool = False) -> dict:
     root = Path(root).resolve()
     folder = root / RAG_DIR
     folder.mkdir(exist_ok=True)
@@ -203,8 +206,12 @@ def index_project(root: Path, *, http=sources.http_real, store=None, embedder=No
     inventory["collection"] = collection
     current = inventory.setdefault("packages", {})
     store = store or QdrantStore(collection)
-    plan = reindex_plan(request_data["packages"], current)
-    requested_keys = {package_key(p): p for p in request_data["packages"]}
+    # Con project_only solo se trabaja con el paquete del proyecto: las demás entradas (también las
+    # no_docs, que el plan reintentaría con descargas de red) quedan intactas en el inventario y en Qdrant.
+    requested = [p for p in request_data["packages"] if p.get("ecosystem") == "project"] if project_only else request_data["packages"]
+    scope = {k: v for k, v in current.items() if v.get("ecosystem") == "project"} if project_only else current
+    plan = reindex_plan(requested, scope)
+    requested_keys = {package_key(p): p for p in requested}
     summary = {"collection": collection, "indexed": [], "reindexed": [], "deleted": [], "unchanged": plan["unchanged"], "no_docs": [], "warnings": [], "chunks": 0}
     if old is not None:
         summary["warnings"].append(f"El índice anterior ({old}) tenía los metadatos en español: se ha borrado y se indexa todo de nuevo.")
@@ -284,12 +291,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Indexa la documentación de las dependencias y del propio proyecto.")
     parser.add_argument("--root", required=True)
     parser.add_argument("--drop", action="store_true", help="Borra la colección del proyecto en Qdrant.")
+    parser.add_argument("--project-only", action="store_true", help="Solo el paquete del propio proyecto: el resto queda intacto en el inventario y en Qdrant, también lo que quedó en no_docs.")
     args = parser.parse_args()
     root = Path(args.root)
     if args.drop:
         print(json.dumps(drop(root), ensure_ascii=False))
         return
-    summary = index_project(root, embedder=OllamaEmbedder(), token=read_token(root))
+    summary = index_project(root, embedder=OllamaEmbedder(), token=read_token(root), project_only=args.project_only)
     print(json.dumps(summary, ensure_ascii=False))
 
 
