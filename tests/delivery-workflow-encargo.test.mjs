@@ -662,6 +662,61 @@ test("skill_no_nombra_reporte_para_review_pr_ni_revisores", () => {
   assert.doesNotMatch(skill, /revisores de pull request tienen su propio/i);
 });
 
+test("validacion_resuelve_documentacion_antes_de_la_primera_ronda", () => {
+  const validacion = readFileSync(SKILL, "utf8").split("2. **Validación:**")[1]?.split("3. **Procesamiento:**")[0] ?? "";
+  const lines = validacion.split(/\r?\n/);
+  const start = lines.findIndex((line) => /^\s*- /.test(line) && line.includes("Documentación:"));
+  assert.ok(start !== -1, "Validación tiene la viñeta de Documentación:");
+  const block = [];
+  for (let i = start; i < lines.length; i++) {
+    if (i > start && /^   - /.test(lines[i])) break;
+    block.push(lines[i]);
+  }
+  const text = block.join("\n");
+  // El detalle de Context7 y RAG vive en references/gates.md, sección «## Documentación».
+  const gates = readFileSync(join(SKILL_DIR, "references", "gates.md"), "utf8");
+  const docSection = gates.split(/^## Documentación\s*$/m)[1]?.split(/^## /m)[0] ?? "";
+  assert.ok(docSection.length > 0, "references/gates.md tiene la sección ## Documentación");
+
+  // Validación (SKILL.md): el orden de pasar --gates, el alcance y el enlace a la referencia.
+  assert.match(text, /`check-status --gates`/);
+  assert.match(text, /antes de la primera ronda de código/i);
+  assert.match(text, /solo cambian documentación|solo de documentación/);
+  assert.match(text, /parada es dura/);
+  assert.match(text, /references\/gates\.md/);
+
+  // Alcance de la referencia: solo antes de la primera ronda de código; documentación sola pasa.
+  assert.match(docSection, /antes de la primera ronda de código/i);
+  assert.match(docSection, /solo cambian documentación|solo de documentación/);
+  assert.match(docSection, /pasan sin esta compuerta/);
+
+  // Context7: una sola pregunta, escritura dentro de los delimitadores y parada dura ante rechazo.
+  assert.match(docSection, /Context7:/);
+  assert.match(docSection, /una sola vez/);
+  assert.match(docSection, /confirmación/);
+  assert.match(docSection, /<!-- delivery-workflow:context7 -->/);
+  assert.match(docSection, /<!-- \/delivery-workflow:context7 -->/);
+  assert.match(docSection, /AGENTS\.md/);
+  assert.match(docSection, /CLAUDE\.md/);
+  assert.match(docSection, /con un no|rechaz/i);
+  assert.match(docSection, /sin escape|parada dura/);
+  assert.match(docSection, /una línea/);
+  assert.match(docSection, /qué falta/);
+
+  // RAG: oferta con confirmación propia, sin reindexado desatendido, y parada si queda pendiente.
+  assert.match(docSection, /RAG:/);
+  assert.match(docSection, /docs-rag` registrado/);
+  assert.match(docSection, /\/setup-docs-rag/);
+  assert.match(docSection, /confirmación propia/);
+  assert.match(docSection, /nunca reindexa desatendido|no reindexes/);
+  assert.match(docSection, /sin resolver/);
+  assert.match(docSection, /no empieces el código|no empieza el código/);
+
+  // Convención de herramienta activa: sin listas de las cuatro herramientas.
+  assert.doesNotMatch(docSection, /opencode[^\n]*Cursor[^\n]*Codex/i);
+  assert.doesNotMatch(text, /opencode[^\n]*Cursor[^\n]*Codex/i);
+});
+
 test("skills_sin_parrafo_de_cuatro_herramientas", () => {
   const skillsRoot = join(root, ".apm", "skills");
   const toolPaths = join(skillsRoot, "delivery-workflow", "references", "tool-paths.md");

@@ -36,6 +36,8 @@ Los hooks `post-commit` y `post-merge` reindexan la documentación del proyecto 
 
 En la línea de encadenado, `post-merge` pasa el argumento de git que dice si fue un squash, como `commit-msg` pasa el fichero del mensaje; los demás pasan todo lo que git les dé. Quien ya tenía `commit-msg` y `pre-commit` de una versión anterior sale como `faltan` en `/check-status` hasta relanzar el instalador.
 
+El estado del RAG del proyecto lo informa `/check-status --gates` en la línea `RAG del proyecto:`: `al día`, `N documento(s) sin reindexar` o `apagado`. Sin `--gates` la línea no sale. El orquestador lo pregunta una vez al empezar la tarea; entre medias, los hooks `post-commit` y `post-merge` reindexan solos.
+
 ## El estado
 
 `/check-status` escribe `Hooks de git:` con uno de estos valores:

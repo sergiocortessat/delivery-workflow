@@ -13,8 +13,8 @@ test("delivery-workflow/SKILL.md pesa menos de 21762 bytes", () => {
   assert.ok(statSync(at(".apm/skills/delivery-workflow/SKILL.md")).size < 21762);
 });
 
-test("las skills se acortan en su propio SKILL.md, sin mandar su texto a references", () => {
-  // Se recorta prosa, no se mueve: cada SKILL.md conserva sus secciones.
+test("las skills se acortan en su propio SKILL.md; el detalle de las compuertas sí va a references/gates.md", () => {
+  // Se recorta prosa, no se mueve: cada SKILL.md conserva sus secciones. gates.md es el detalle nuevo de Validación.
   for (const moved of [
     "delivery-workflow/references/cycle-close.md",
     "delivery-workflow/references/encargo.md",
@@ -36,7 +36,7 @@ test("las skills se acortan en su propio SKILL.md, sin mandar su texto a referen
   for (const kept of ["**Si falta el token del forge**", "**Si la red está bloqueada**", "**Si `Modelos:` dice"]) {
     assert.ok(status.includes(kept), `check-status: ${kept}`);
   }
-  assert.ok(statSync(at(".apm/skills/check-status/SKILL.md")).size < 7536, "check-status más corto que en staging");
+  assert.ok(statSync(at(".apm/skills/check-status/SKILL.md")).size < 7070, "check-status más corto que en staging");
 });
 
 test("review-pr se lanza siempre en un chat nuevo", () => {
