@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   ASSETS_DIR,
   COMPOSE_REL,
@@ -619,6 +620,362 @@ test("con binarios falsos en PATH, detect, apply y analyze corren de punta a pun
   } finally {
     process.env.PATH = oldPath;
   }
+});
+
+// --- gate ---
+
+const SHA = "a1b2c3d4e5f6a7b8c9d0".repeat(2);
+
+// diff --unified=0 con altas, un renombrado con ediciones y un borrado.
+const DIFF = [
+  "diff --git a/src/app.py b/src/app.py",
+  "--- a/src/app.py",
+  "+++ b/src/app.py",
+  "@@ -1,0 +2,3 @@",
+  "+import os",
+  "+import sys",
+  "+import json",
+  "diff --git a/src/viejo.py b/src/nuevo.py",
+  "similarity index 90%",
+  "rename from src/viejo.py",
+  "rename to src/nuevo.py",
+  "--- a/src/viejo.py",
+  "+++ b/src/nuevo.py",
+  "@@ -2,0 +3,1 @@",
+  "+x = 1",
+  "diff --git a/src/borrado.py b/src/borrado.py",
+  "deleted file mode 100644",
+  "--- a/src/borrado.py",
+  "+++ /dev/null",
+  "@@ -1,2 +0,0 @@",
+  "-vieja",
+  "-vieja2",
+  "",
+].join("\n");
+
+const issue = (fields) => ({ status: "OPEN", resolution: null, resolved: false, ...fields });
+
+// exec doble para gate: git rev-parse/diff y un scanner que deja report-task.txt.
+function fakeGateExec({ head = SHA, diff = "", scanFail = null, report = "ceTaskId=tarea-123\n", revFail = false, diffFail = false } = {}) {
+  const runs = [];
+  const exec = async (cmd, args, opts = {}) => {
+    runs.push({ cmd, args: [...args], env: opts.env, cwd: opts.cwd });
+    if (cmd === "git" && args[0] === "rev-parse") {
+      if (revFail) {
+        const e = new Error("git falló");
+        e.stderr = "fatal: not a git repository";
+        throw e;
+      }
+      return { stdout: `${head}\n`, stderr: "" };
+    }
+    if (cmd === "git" && args[0] === "diff") {
+      if (diffFail) {
+        const e = new Error("git falló");
+        e.stderr = "fatal: bad object base";
+        throw e;
+      }
+      return { stdout: diff, stderr: "" };
+    }
+    if (cmd === "docker" && args[0] === "compose") {
+      if (scanFail) {
+        const e = new Error(scanFail.message ?? "exit 1");
+        e.stderr = scanFail.stderr ?? "";
+        throw e;
+      }
+      if (report !== null) {
+        mkdirSync(join(opts.cwd, ".scannerwork"), { recursive: true });
+        writeFileSync(join(opts.cwd, ".scannerwork", "report-task.txt"), report);
+      }
+      return { stdout: "", stderr: "" };
+    }
+    throw new Error(`llamada inesperada: ${cmd} ${args.join(" ")}`);
+  };
+  return { exec, runs };
+}
+
+// fetch doble para gate: las rutas de analyze más ce/task e issues/search por páginas.
+function gateFetch({ up = true, valid = true, visible = true, taskStatus = "SUCCESS", taskStatuses = null, invalidTask = false, invalidSearch = false, issues = [], pages = null } = {}) {
+  const calls = [];
+  let taskCall = 0;
+  const fn = async (url, opts = {}) => {
+    calls.push({ url, auth: opts?.headers?.Authorization ?? null });
+    if (url.endsWith("/api/system/status")) return { status: 200, json: async () => ({ id: "x", version: "10.6.0", status: up ? "UP" : "STARTING" }) };
+    if (url.includes("/api/authentication/validate")) return valid ? { status: 200, json: async () => ({ valid: true }) } : { status: 401, json: async () => ({ errors: [] }) };
+    if (url.includes("/api/projects/search")) return { status: 200, json: async () => ({ components: visible ? [{ key: KEY }] : [] }) };
+    if (url.includes("/api/ce/task")) {
+      if (invalidTask) return { status: 500, json: async () => ({ errors: [] }) };
+      const status = Array.isArray(taskStatuses) ? taskStatuses[Math.min(taskCall++, taskStatuses.length - 1)] : taskStatus;
+      return { status: 200, json: async () => ({ task: { status } }) };
+    }
+    if (url.includes("/api/issues/search")) {
+      if (invalidSearch) return { status: 200, json: async () => "cuerpo sin forma de API" };
+      const page = Number(/[?&]p=(\d+)/.exec(url)?.[1] ?? 1);
+      const list = Array.isArray(pages) ? (pages[page - 1] ?? []) : issues;
+      const total = Array.isArray(pages) ? pages.flat().length : issues.length;
+      return { status: 200, json: async () => ({ issues: list, total, paging: { pageIndex: page, pageSize: 500, total } }) };
+    }
+    throw new Error(`URL inesperada: ${url}`);
+  };
+  return { fn, calls };
+}
+
+// Proyecto desechable con apply y el token en el .env: lo que gate necesita para pasar su preflight.
+async function gateRoot() {
+  const root = project({ files: PY, env: `SONAR_TOKEN=${TOKEN}\n` });
+  await apply(root);
+  return root;
+}
+
+const gate = (root, extra = [], opts = {}) => run(["gate", "--root", root, "--base", SHA, "--head", SHA, ...extra], { processEnv: {}, ...opts });
+
+test("gate valida argumentos y timeout (CB-03)", () => {
+  const ok = parseArgs(["gate", "--base", "b0", "--head", "h1"]);
+  assert.equal(ok.command, "gate");
+  assert.equal(ok.base, "b0");
+  assert.equal(ok.head, "h1");
+  assert.equal(ok.timeout, 300, "cinco minutos por defecto");
+  assert.equal(parseArgs(["gate", "--base", "b", "--head", "h", "--timeout", "1"]).timeout, 1);
+  assert.equal(parseArgs(["gate", "--base", "b", "--head", "h", "--timeout", "300"]).timeout, 300, "el máximo se acepta");
+  for (const bad of ["abc", "0", "301", "-5", "2.5"]) {
+    assert.throws(() => parseArgs(["gate", "--base", "b", "--head", "h", "--timeout", bad]), expectCode(2, /--timeout/), bad);
+  }
+  assert.throws(() => parseArgs(["gate"]), expectCode(2, /Falta --base/));
+  assert.throws(() => parseArgs(["gate", "--base", "b"]), expectCode(2, /Falta --head/));
+  assert.throws(() => parseArgs(["gate", "--base"]), expectCode(2, /necesita un valor/));
+  assert.throws(() => parseArgs(["gate", "--base", "b", "--head", "h", "--via", "docker"]), expectCode(2, /retirada/));
+  assert.throws(() => parseArgs(["analyze", "--base", "b"]), expectCode(2, /--base está retirada/), "--base sigue retirada fuera de gate");
+});
+
+test("gate no disponible sin configuración marcada (Escenario 1)", async () => {
+  const scan = fakeGateExec();
+  const http = gateFetch();
+  const root = project({ files: PY, env: `SONAR_TOKEN=${TOKEN}\n` });
+  const out = JSON.parse(await gate(root, [], { exec: scan.exec, probe: fakeProbe().fn, fetchFn: http.fn }));
+  assert.equal(out.available, false);
+  assert.match(out.motivo, /SonarQube local no está activado/);
+  assert.equal(scan.runs.length, 0, "no lanza el scanner ni consulta git");
+  assert.equal(http.calls.length, 0, "no llama a la API");
+  // Con los ficheros editados a mano tampoco vale: la marca tiene que estar intacta.
+  const editado = await gateRoot();
+  writeFileSync(join(editado, PROPERTIES_REL), `${readFileSync(join(editado, PROPERTIES_REL), "utf8")}sonar.extra=1\n`);
+  const out2 = JSON.parse(await gate(editado, [], { exec: scan.exec, probe: fakeProbe().fn, fetchFn: http.fn }));
+  assert.equal(out2.available, false);
+  assert.match(out2.motivo, /no está activado/);
+});
+
+test("gate no escanea si HEAD no coincide con --head (Escenario 2)", async () => {
+  const root = await gateRoot();
+  const scan = fakeGateExec({ head: "f".repeat(40) });
+  const http = gateFetch();
+  const out = JSON.parse(await gate(root, [], { exec: scan.exec, probe: fakeProbe().fn, fetchFn: http.fn }));
+  assert.equal(out.available, false);
+  assert.match(out.motivo, /La copia no está en el commit de la PR/);
+  assert.equal(scan.runs.length, 1, "solo lee HEAD: ni scanner ni diff");
+  assert.deepEqual(scan.runs[0].args, ["rev-parse", "HEAD"]);
+  assert.equal(http.calls.length, 0, "no valida nada de la API");
+  // Sin poder leer HEAD, lo mismo: no disponible y sin scanner.
+  const roto = fakeGateExec({ revFail: true });
+  const out2 = JSON.parse(await gate(root, [], { exec: roto.exec, probe: fakeProbe().fn, fetchFn: gateFetch().fn }));
+  assert.equal(out2.available, false);
+  assert.match(out2.motivo, /No se pudo leer HEAD/);
+  assert.equal(roto.runs.length, 1);
+});
+
+test("gate convierte fallos de preflight en no disponible sin exponer el token (Escenario 3)", async () => {
+  // Sin token en el .env ni en el entorno: no disponible, no un error de uso.
+  const sinToken = project({ files: PY });
+  await apply(sinToken);
+  const scan0 = fakeGateExec();
+  const out0 = JSON.parse(await gate(sinToken, [], { exec: scan0.exec, probe: fakeProbe().fn, fetchFn: gateFetch().fn }));
+  assert.equal(out0.available, false);
+  assert.match(out0.motivo, /Falta SONAR_TOKEN/);
+  assert.equal(scan0.runs.length, 1, "solo llega a leer HEAD");
+  assert.ok(!JSON.stringify(out0).includes(TOKEN));
+
+  const casos = [
+    [{ valid: false }, {}, /rechazó el token/],
+    [{ visible: false }, {}, /no existe en el servidor o el token no lo ve/],
+    [{ up: false }, {}, /no está UP/],
+    [{}, { daemon: false }, /daemon de Docker no responde/],
+  ];
+  for (const [httpOpts, probeOpts, motivo] of casos) {
+    const root = await gateRoot();
+    const scan = fakeGateExec();
+    const http = gateFetch(httpOpts);
+    const out = JSON.parse(await gate(root, [], { exec: scan.exec, probe: fakeProbe(probeOpts).fn, fetchFn: http.fn }));
+    assert.equal(out.available, false, JSON.stringify(httpOpts));
+    assert.match(out.motivo, motivo);
+    assert.ok(!JSON.stringify(out).includes(TOKEN), "el token no sale");
+    assert.equal(scan.runs.filter((r) => r.cmd === "docker").length, 0, "no lanza el scanner");
+  }
+});
+
+test("gate clasifica BLOCKER y CRITICAL en blocking (Escenario 4)", async () => {
+  const root = await gateRoot();
+  const scan = fakeGateExec({ diff: DIFF });
+  const http = gateFetch({
+    issues: [
+      issue({ key: "A1", rule: "python:S3923", message: "gravísimo", severity: "CRITICAL", component: `${KEY}:src/app.py`, line: 3 }),
+      issue({ key: "A2", rule: "python:S124", message: "bloqueador", severity: "BLOCKER", component: `${KEY}:src/app.py`, line: 4 }),
+    ],
+  });
+  const out = JSON.parse(await gate(root, [], { exec: scan.exec, probe: fakeProbe().fn, fetchFn: http.fn }));
+  assert.equal(out.available, true);
+  assert.deepEqual(out.blocking, [
+    { file: "src/app.py", line: 3, rule: "python:S3923", message: "gravísimo" },
+    { file: "src/app.py", line: 4, rule: "python:S124", message: "bloqueador" },
+  ]);
+  assert.deepEqual(out.other, []);
+  assert.ok(!JSON.stringify(out).includes(TOKEN), "el token no sale en el JSON");
+  // El scanner va por compose con el token solo en el entorno.
+  const dockerRuns = scan.runs.filter((r) => r.cmd === "docker");
+  assert.equal(dockerRuns.length, 1);
+  assert.deepEqual(dockerRuns[0].args, ["compose", "-f", COMPOSE_REL, "run", "--rm", "sonar-scanner"]);
+  assert.equal(dockerRuns[0].env[SONAR_TOKEN_VAR], TOKEN);
+  assert.ok(!dockerRuns[0].args.join(" ").includes(TOKEN), "el token no va como argumento");
+  // La API lo lleva en la cabecera de autorización, y el informe se espera por su ceTaskId.
+  assert.ok(http.calls.every((c) => c.auth === null || c.auth === `Bearer ${TOKEN}`));
+  const taskCalls = http.calls.filter((c) => c.url.includes("/api/ce/task"));
+  assert.equal(taskCalls.length, 1);
+  assert.match(taskCalls[0].url, /\/api\/ce\/task\?id=tarea-123$/);
+});
+
+test("gate filtra por líneas añadidas y clasifica MAJOR en other (Escenario 5, CB-02)", async () => {
+  const root = await gateRoot();
+  const scan = fakeGateExec({ diff: DIFF });
+  const http = gateFetch({
+    issues: [
+      issue({ key: "M1", severity: "MAJOR", component: `${KEY}:src/app.py`, line: 2, rule: "python:S1", message: "añadida" }),
+      issue({ key: "M2", severity: "MAJOR", component: `${KEY}:src/app.py`, line: 99, rule: "python:S2", message: "línea sin cambios" }),
+      issue({ key: "M3", severity: "MAJOR", component: `${KEY}:src/viejo.py`, line: 3, rule: "python:S3", message: "renombrado" }),
+      issue({ key: "M4", severity: "CRITICAL", component: `${KEY}:src/borrado.py`, line: 1, rule: "python:S4", message: "borrado" }),
+      issue({ key: "M5", severity: "MAJOR", component: KEY, line: 1, rule: "python:S5", message: "del proyecto" }),
+      issue({ key: "M6", severity: "MAJOR", resolution: "FIXED", component: `${KEY}:src/app.py`, line: 2, rule: "python:S6", message: "resuelto" }),
+      issue({ key: "M7", severity: "MINOR", component: `${KEY}:src/app.py`, line: 2, rule: "python:S7", message: "menor añadido" }),
+      issue({ key: "M8", severity: "INFO", component: `${KEY}:src/app.py`, line: 3, rule: "python:S10", message: "informativo" }),
+      issue({ key: "M9", rule: "python:S8", message: "impacto alto", component: `${KEY}:src/app.py`, line: 2, impacts: [{ severity: "HIGH", softwareQuality: "MAINTAINABILITY" }] }),
+      issue({ key: "M10", rule: "python:S9", message: "impacto medio", component: `${KEY}:src/app.py`, line: 2, impacts: [{ severity: "MEDIUM" }, { severity: "LOW" }] }),
+    ],
+  });
+  const out = JSON.parse(await gate(root, [], { exec: scan.exec, probe: fakeProbe().fn, fetchFn: http.fn }));
+  assert.equal(out.available, true);
+  assert.deepEqual(out.blocking, [{ file: "src/app.py", line: 2, rule: "python:S8", message: "impacto alto" }], "un impacto HIGH cuenta como grave");
+  assert.deepEqual(out.other, [
+    { file: "src/app.py", line: 2, rule: "python:S1", message: "añadida" },
+    { file: "src/nuevo.py", line: 3, rule: "python:S3", message: "renombrado" },
+    { file: "src/app.py", line: 2, rule: "python:S7", message: "menor añadido" },
+    { file: "src/app.py", line: 3, rule: "python:S10", message: "informativo" },
+    { file: "src/app.py", line: 2, rule: "python:S9", message: "impacto medio" },
+  ], "MAJOR, MINOR e INFO no bloquean; el renombrado se atribuye a la ruta nueva");
+  const all = JSON.stringify(out);
+  assert.ok(!all.includes("línea sin cambios"), "las líneas sin cambios no se comparan");
+  assert.ok(!all.includes("borrado"), "el fichero borrado no recibe incidencias");
+  assert.ok(!all.includes("del proyecto"), "el problema del proyecto no cuenta");
+  assert.ok(!all.includes("resuelto"), "los resueltos no se cuentan");
+});
+
+test("gate devuelve no disponible al agotar timeout (Escenario 6)", async () => {
+  const root = await gateRoot();
+  const scan = fakeGateExec({ diff: DIFF });
+  let t = 0;
+  const out = JSON.parse(
+    await gate(root, ["--timeout", "1"], {
+      exec: scan.exec,
+      probe: fakeProbe().fn,
+      fetchFn: gateFetch({ taskStatus: "PENDING" }).fn,
+      now: () => (t += 5_000_000),
+      sleep: async () => {},
+    }),
+  );
+  assert.equal(out.available, false);
+  assert.match(out.motivo, /Tiempo agotado/);
+  assert.match(out.motivo, /1 s/);
+  assert.equal(scan.runs.filter((r) => r.cmd === "docker").length, 1, "el scanner se lanza una vez y no bloquea");
+  assert.ok(!JSON.stringify(out).includes(TOKEN));
+});
+
+test("gate gestiona estados fallidos del análisis y del informe (CB-01)", async () => {
+  const casos = [
+    ["tarea fallida", { taskStatus: "FAILED" }, /quedó en estado FAILED/],
+    ["tarea cancelada", { taskStatus: "CANCELED" }, /quedó en estado CANCELED/],
+    ["estado ilegible", { taskStatus: "GARBAGE" }, /estado desconocido/],
+    ["respuesta inválida de ce/task", { invalidTask: true }, /respuesta inválida al consultar el estado/],
+  ];
+  for (const [name, httpOpts, motivo] of casos) {
+    const scan = fakeGateExec({ diff: DIFF });
+    const out = JSON.parse(await gate(await gateRoot(), [], { exec: scan.exec, probe: fakeProbe().fn, fetchFn: gateFetch(httpOpts).fn }));
+    assert.equal(out.available, false, name);
+    assert.match(out.motivo, motivo, name);
+    assert.equal(out.blocking, undefined, `${name}: sin resultados parciales`);
+    assert.equal(out.other, undefined, `${name}: sin resultados parciales`);
+    assert.ok(!JSON.stringify(out).includes(TOKEN), name);
+  }
+  // Un informe sin ceTaskId no deja seguir el análisis.
+  const sinId = await gateRoot();
+  const out1 = JSON.parse(
+    await gate(sinId, [], { exec: fakeGateExec({ report: "projectKey=x\n" }).exec, probe: fakeProbe().fn, fetchFn: gateFetch().fn }),
+  );
+  assert.equal(out1.available, false);
+  assert.match(out1.motivo, /no trae ceTaskId/);
+  // El informe viejo se retira antes de escanear: el scanner que no escribe el suyo no engaña con el anterior.
+  const sinInforme = await gateRoot();
+  const stale = join(sinInforme, ".scannerwork", "report-task.txt");
+  mkdirSync(join(sinInforme, ".scannerwork"), { recursive: true });
+  writeFileSync(stale, "ceTaskId=viejo-y-valido\n");
+  const out2 = JSON.parse(await gate(sinInforme, [], { exec: fakeGateExec({ report: null }).exec, probe: fakeProbe().fn, fetchFn: gateFetch().fn }));
+  assert.equal(out2.available, false);
+  assert.match(out2.motivo, /El scanner no dejó \.scannerwork\/report-task\.txt/);
+  // El scanner que falla: motivo redactado y sin el token.
+  const out3 = JSON.parse(
+    await gate(await gateRoot(), [], {
+      exec: fakeGateExec({ scanFail: { message: "exit 1", stderr: `Error 401 con ${TOKEN}` } }).exec,
+      probe: fakeProbe().fn,
+      fetchFn: gateFetch().fn,
+    }),
+  );
+  assert.equal(out3.available, false);
+  assert.match(out3.motivo, /rechazó el token o no autoriza/);
+  assert.match(out3.motivo, /\*\*\*\*/, "el token va redactado");
+  assert.ok(!JSON.stringify(out3).includes(TOKEN));
+});
+
+test("gate no disponible si falla el diff o la búsqueda de problemas (CB-01)", async () => {
+  const out = JSON.parse(await gate(await gateRoot(), [], { exec: fakeGateExec({ diffFail: true }).exec, probe: fakeProbe().fn, fetchFn: gateFetch().fn }));
+  assert.equal(out.available, false);
+  assert.match(out.motivo, /No se pudo obtener el diff de la PR/);
+  assert.ok(!out.motivo.includes(TOKEN));
+  const http = gateFetch({ invalidSearch: true });
+  const out2 = JSON.parse(await gate(await gateRoot(), [], { exec: fakeGateExec({ diff: DIFF }).exec, probe: fakeProbe().fn, fetchFn: http.fn }));
+  assert.equal(out2.available, false);
+  assert.match(out2.motivo, /respuesta inválida al consultar los problemas/);
+});
+
+test("gate pagina sin duplicar ni omitir problemas (CB-02)", async () => {
+  const mk = (key, line, message) => issue({ key, severity: "MAJOR", component: `${KEY}:src/app.py`, line, rule: "python:P1", message });
+  const http = gateFetch({ pages: [[mk("P1", 2, "primero"), mk("P2", 2, "segundo")], [mk("P2", 2, "segundo"), mk("P3", 3, "tercero")]] });
+  const out = JSON.parse(await gate(await gateRoot(), [], { exec: fakeGateExec({ diff: DIFF }).exec, probe: fakeProbe().fn, fetchFn: http.fn }));
+  assert.equal(out.available, true);
+  assert.deepEqual(out.other.map((f) => f.message), ["primero", "segundo", "tercero"], "ni duplica P2 ni omite P3");
+  const searchCalls = http.calls.filter((c) => c.url.includes("/api/issues/search"));
+  assert.deepEqual(searchCalls.map((c) => /[?&]p=(\d+)/.exec(c.url)[1]), ["1", "2"]);
+  assert.ok(searchCalls.every((c) => c.url.includes("resolved=false")), "solo problemas abiertos");
+  assert.ok(searchCalls[0].url.includes(`componentKeys=${KEY}`), "del proyecto analizado");
+});
+
+test("la entrada del gate fija los códigos de salida: 0 sin Sonar, 2 por mal uso, 1 solo con graves (RF-04)", () => {
+  const scriptPath = fileURLToPath(new URL("scripts/setup-sonarqube.mjs", SKILL));
+  const root = project({ files: PY, env: `SONAR_TOKEN=${TOKEN}\n` });
+  const sinSonar = spawnSync(process.execPath, [scriptPath, "gate", "--base", SHA, "--head", SHA, "--root", root], { encoding: "utf8" });
+  assert.equal(sinSonar.status, 0, "no disponible sale con 0 y no bloquea la revisión");
+  const out = JSON.parse(sinSonar.stdout);
+  assert.equal(out.available, false);
+  assert.match(out.motivo, /no está activado/);
+  const malUso = spawnSync(process.execPath, [scriptPath, "gate", "--root", root], { encoding: "utf8" });
+  assert.equal(malUso.status, 2);
+  assert.match(malUso.stderr, /Falta --base/);
+  // El 1 solo sale con Sonar disponible y graves: la entrada lo fija al leer el JSON del gate.
+  assert.match(SCRIPT, /process\.argv\[2\] === "gate"/);
+  assert.match(SCRIPT, /result\.available && Array\.isArray\(result\.blocking\) && result\.blocking\.length > 0\) process\.exitCode = 1/);
 });
 
 // --- reset ---
