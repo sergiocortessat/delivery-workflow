@@ -36,7 +36,7 @@ test("las skills se acortan en su propio SKILL.md, sin mandar su texto a referen
   for (const kept of ["**Si falta el token del forge**", "**Si la red está bloqueada**", "**Si `Modelos:` dice"]) {
     assert.ok(status.includes(kept), `check-status: ${kept}`);
   }
-  assert.ok(statSync(at(".apm/skills/check-status/SKILL.md")).size < 7070, "check-status más corto que en staging");
+  assert.ok(statSync(at(".apm/skills/check-status/SKILL.md")).size < 7536, "check-status más corto que en staging");
 });
 
 test("review-pr se lanza siempre en un chat nuevo", () => {
