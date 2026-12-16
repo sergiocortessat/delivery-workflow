@@ -175,7 +175,7 @@ test("cierre_fallo_de_documentacion_se_corrige_en_3_7", () => {
   assert.match(step7, /el cierre siguiente lanza solo `concept-tester`, sobre los ficheros y secciones que esa llamada cambió/);
   assert.match(step7, /sin otro `concept-developer` por esas comprobaciones/);
   assert.match(step7, /Tras una corrección hecha en la llamada, la ronda siguiente es solo el cierre nuevo: no lanza `code-developer` ni `code-tester`\. Las dos primeras veces por issue no gasta ronda; desde la tercera, sí/);
-  assert.match(step7, /- \*\*Contexto:\*\* Antes de lanzar `concept-developer`, resume en pocas líneas la huella, las tasks pendientes, las comprobaciones fallidas, las observaciones anotadas, las respuestas legales y el primer `CL-NN` libre/);
+  assert.match(step7, /- \*\*Contexto:\*\* Antes de lanzar `concept-developer`, resume como en el paso 2\.5 y no vuelvas a usar el reporte del `concept-tester` que falló ni, si hubo corrección en el paso 3\.5, su diff/);
   const step2 = readFileSync(SKILL, "utf8").split("3. **Cierre del bloque:**")[1].split("\n   2. ")[1].split("\n")[0];
   assert.match(step2, /que revisa el bloque entero; tras una corrección hecha en la llamada del paso 3\.7, solo los ficheros y secciones que esa llamada cambió\./);
   assert.match(failed, /Si el encargo viene del cierre del bloque \(paso 3\.7\) y todas las comprobaciones fallidas piden cambiar solo documentación, la spec o el plan, corrígelas en esta misma llamada, sin añadir task/);
@@ -214,9 +214,10 @@ test("agentes_del_ciclo_devuelven_diez_lineas_y_reporte", () => {
     assert.match(f, /citan `fichero:línea`/, agent);
     assert.match(f, /el chat da el recuento y los primeros, y el fichero los lleva todos, uno por línea/, agent);
   }
-  assert.match(formatting("code-developer"), /resultado de linter, formateador y fronteras/);
+  assert.match(formatting("code-developer"), /solo sin comandos en `AGENTS\.md`, el resultado del linter, el formateador y las fronteras, que en ese caso ejecutas tú/);
+  assert.match(formatting("code-developer"), /sin afirmar si pasan las comprobaciones: las decide el script del orquestador/);
   assert.match(formatting("code-developer"), /documentación ha quedado desfasada con su motivo/);
-  assert.match(formatting("code-tester"), /los tests escritos, las comprobaciones que han fallado y la «documentación desfasada» con su motivo/);
+  assert.match(formatting("code-tester"), /los tests escritos, los fallos encontrados y la «documentación desfasada» con su motivo/);
   const cd = formatting("concept-developer");
   assert.match(cd, /5\) la huella, solo si publicaste un comentario de revisión/);
   assert.match(cd, /los ficheros de documentación comprobados, los que has cambiado y los que has dejado igual con su motivo, los huecos y las «Consultas legales»/);
@@ -242,7 +243,7 @@ test("orquestador_no_repite_suite", () => {
   const skill = readFileSync(SKILL, "utf8");
   const flows = readFileSync(join(referencesDir, "flows.md"), "utf8");
 
-  assert.match(skill, /El orquestador informa de las comprobaciones del `code-tester`; no vuelve a ejecutar la suite, tests ni linters después del commit final/);
+  assert.match(skill, /No vuelve a ejecutar la suite, tests ni linters después del commit final ni con la issue ya Implementada/);
   assert.doesNotMatch(`${skill}\n${flows}`, /\b(?:node --test|pnpm (?:run )?test|npm (?:run )?test|pytest|ruff (?:check|format)|lint-imports)\b/i);
 });
 
@@ -521,8 +522,8 @@ test("limpia_el_contexto_en_tres_momentos", () => {
 
   const s25 = step(rounds, 5);
   assert.match(s25, /si quedan rondas/);
-  assert.match(s25, /Antes de la ronda siguiente/);
-  assertCleansContext("paso 2.5", s25, ["las comprobaciones fallidas"], ["los informes", "las salidas de comandos", "esta ronda y las anteriores"]);
+  assert.match(s25, /lanza `concept-developer` con las comprobaciones fallidas para que precise la spec, actualice el plan y añada la task siguiente/);
+  assert.match(s25, /Antes de la ronda siguiente, resume como en el paso 2\.4 añadiendo las comprobaciones fallidas/);
 
   // Momento 2: antes de entrar al cierre.
   const s31 = step(close, 1);
@@ -532,8 +533,8 @@ test("limpia_el_contexto_en_tres_momentos", () => {
   // Momento 3: entre la corrección fallida del paso 3.5 y el paso 3.7.
   const s37 = close.match(/^\s+- \*\*Contexto:\*\* (.*)$/m)?.[1] ?? "";
   assert.match(step(close, 7), /^Si falla y quedan rondas:$/);
-  assert.match(s37, /^Antes de lanzar `concept-developer`/);
-  assertCleansContext("paso 3.7", s37, ["las comprobaciones fallidas"], ["el reporte del `concept-tester` que falló", "paso 3.5", "su diff"]);
+  assert.match(s37, /^Antes de lanzar `concept-developer`, resume como en el paso 2\.5/);
+  assert.match(s37, /no vuelvas a usar el reporte del `concept-tester` que falló ni, si hubo corrección en el paso 3\.5, su diff/);
 });
 
 test("encargo_del_ciclo_trae_reporte", () => {
@@ -556,38 +557,39 @@ test("encargo_del_ciclo_trae_reporte", () => {
   assert.match(para, /la ronda siguiente/, "el encargo de la ronda siguiente toma las listas del fichero");
 });
 
-function assertReadsListsFromReport(name, text, marker) {
+function assertReadsListsFromReport(name, text, marker, fallback) {
   assert.ok(text, `${name}: el paso existe`);
   assert.ok(text.includes(marker), `${name}: construye ${marker}`);
   assert.match(text, /las líneas que devolvió cada agente/, `${name}: usa las líneas que devolvió cada agente`);
   for (const field of ["veredicto", "recuento de sus listas", "sus hallazgos con `fichero:línea`", "enlace a su reporte", "huella si cambió"]) {
     assert.ok(text.includes(field), `${name}: las líneas traen ${field}`);
   }
+  // La prosa repetida se recorta: el paso remite a «Formato del encargo», donde viven las reglas del fichero.
   assert.match(
     text,
-    /No leas el fichero de la línea `Reporte:` del encargo: solo si el agente dice que sus hallazgos no caben en lo que devolvió, toma de ese fichero los que faltan/,
+    /No leas el fichero de la línea `Reporte:`: solo lo que no quepa, como fija «Formato del encargo»/,
     `${name}: el fichero solo para lo que no cabe`,
   );
   assert.ok(
-    text.includes("Si ese fichero no existe o el agente devolvió el reporte completo en el chat, las toma de su respuesta"),
-    `${name}: vuelve al chat si no hay fichero`,
+    fallback.includes("si no existe o el agente devolvió el reporte completo en el chat, las toman de su respuesta"),
+    `${name}: la regla del fichero inexistente vive en «Formato del encargo»`,
   );
   assert.match(text, /la línea `Tasks:`/, `${name}: conserva la línea Tasks:`);
 }
 
 test("comentario_de_ronda_lee_listas_del_fichero", () => {
   const s23 = step(roundsText(), 3);
-  assertReadsListsFromReport("paso 2.3", s23, "`<!-- Ronda N -->`");
+  const format = readFileSync(SKILL, "utf8").split("#### Formato del encargo")[1]?.split("#### Ciclo completo")[0] ?? "";
+  assertReadsListsFromReport("paso 2.3", s23, "`<!-- Ronda N -->`", format);
   for (const field of [
     "la task trabajada",
     "`code-developer` y `code-tester`",
     "los ficheros cambiados",
-    "linter",
-    "formateador",
-    "fronteras",
+    "la línea `Comprobaciones:`",
+    "citando el que falló y sus líneas, no la salida entera",
+    "«sin comandos en `AGENTS.md`»",
     "la documentación desfasada con su motivo",
     "el veredicto de `code-tester`",
-    "sus comprobaciones fallidas",
   ]) {
     assert.ok(s23.includes(field), `paso 2.3: conserva el campo ${field}`);
   }
@@ -595,7 +597,15 @@ test("comentario_de_ronda_lee_listas_del_fichero", () => {
 
 test("comentario_de_cierre_lee_listas_del_fichero", () => {
   const s33 = step(closeText(), 3);
-  assertReadsListsFromReport("paso 3.3", s33, "`<!-- Cierre -->`");
+  assert.ok(s33, "paso 3.3: el paso existe");
+  assert.ok(s33.includes("`<!-- Cierre -->`"), "paso 3.3: construye `<!-- Cierre -->`");
+  assert.match(s33, /las líneas que devolvió cada agente/, "paso 3.3: usa las líneas que devolvió cada agente");
+  for (const field of ["veredicto", "recuento de sus listas", "sus hallazgos con `fichero:línea`", "enlace a su reporte", "huella si cambió"]) {
+    assert.ok(s33.includes(field), `paso 3.3: las líneas traen ${field}`);
+  }
+  // El fichero de reporte y la vuelta al chat sin fichero van como en el paso 2.3: la prosa repetida se recorta.
+  assert.match(s33, /con el fichero de la línea `Reporte:`, como en el paso 2\.3/, "paso 3.3: el fichero solo para lo que no cabe, como en el paso 2.3");
+  assert.match(s33, /la línea `Tasks:`/, "paso 3.3: conserva la línea Tasks:");
   for (const field of [
     "la ronda",
     "`concept-developer` y `concept-tester`",
@@ -619,17 +629,24 @@ test("instrucciones_no_citan_ids_de_la_spec", () => {
 test("vuelta_al_chat_del_orquestador_sin_fichero", () => {
   const skill = readFileSync(SKILL, "utf8");
   const format = skill.split("#### Formato del encargo")[1]?.split("#### Ciclo completo")[0] ?? "";
-  const back = "Si ese fichero no existe o el agente devolvió el reporte completo en el chat, las toma de su respuesta";
   assert.ok(
     format.includes("si no existe o el agente devolvió el reporte completo en el chat, las toman de su respuesta"),
     "Formato del encargo: el orquestador toma las listas de la respuesta del agente",
   );
   assert.match(format, /devuelve el reporte completo en el chat/, "Formato del encargo: el agente devuelve el reporte completo sin fichero");
 
-  for (const [name, text] of [["paso 2.3", step(roundsText(), 3)], ["paso 3.3", step(closeText(), 3)]]) {
-    assert.ok(text.includes(back), `${name}: toma las listas de la respuesta del agente sin fichero`);
-  }
-});
+  // Sin fichero, las listas salen de la respuesta del agente: la regla vive en «Formato del encargo» y el paso 2.3 remite a ella.
+  assert.match(
+    step(roundsText(), 3),
+    /No leas el fichero de la línea `Reporte:`: solo lo que no quepa, como fija «Formato del encargo»/,
+    "paso 2.3: remite a «Formato del encargo» para el fichero y su ausencia",
+  );
+  // El cierre trata el fichero y su ausencia como el paso 2.3: la prosa repetida se recorta.
+  assert.match(
+    step(closeText(), 3),
+    /con el fichero de la línea `Reporte:`, como en el paso 2\.3/,
+    "paso 3.3: sin fichero, como en el paso 2.3",
+  );});
 
 // Escenario 6: cada llamada del ciclo tiene su propia ruta de reporte.
 test("ruta_de_reporte_por_llamada", () => {

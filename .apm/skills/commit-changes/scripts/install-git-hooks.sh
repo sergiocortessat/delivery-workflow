@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Instala dos hooks de git en la carpeta de hooks común del repositorio, así valen también en los worktrees:
+# Instala cuatro hooks de git en la carpeta de hooks común del repositorio, así valen también en los worktrees:
 #   commit-msg  comprueba el mensaje con check-commit.sh, el mismo de commit-changes.
 #   pre-commit  rechaza cualquier fichero preparado que se llame .env, en cualquier carpeta.
-# Los hooks llaman a check-commit.sh de la skill instalada, no a una copia, y los marca la línea 2 de cada uno.
+#   post-commit, post-merge  reindexan en segundo plano la documentación del proyecto con setup-docs-rag.mjs.
+# Los hooks llaman a los scripts de las skills instaladas, no a copias, y los marca la línea 2 de cada uno.
 # No pisa nada: con core.hooksPath, o con un hook propio, no escribe y dice qué línea añadir.
 # Es idempotente: lanzarlo otra vez no cambia nada. Un hook del paquete que ya no coincide con el actual se reescribe.
 #
 # Uso:
 #   install-git-hooks.sh                     instala los hooks que faltan
 #   install-git-hooks.sh --status            escribe instalados, faltan, desactualizados u otro gestor
-#   install-git-hooks.sh --run HOOK [ARG...] ejecuta el hook del paquete (commit-msg o pre-commit); es la línea de encadenado
+#   install-git-hooks.sh --run HOOK [ARG...] ejecuta el hook del paquete (commit-msg, pre-commit, post-commit o post-merge); es la línea de encadenado
 #
 # Códigos de salida:
 #   0  instalado, ya estaba instalado o no se escribió nada por un motivo que el script explica
@@ -19,7 +20,7 @@
 set -euo pipefail
 
 marker='# delivery-workflow: git hook'
-hooks=(commit-msg pre-commit)
+hooks=(commit-msg pre-commit post-commit post-merge)
 
 # Cuerpo de cada hook: shell POSIX, sin dependencias salvo bash para check-commit.sh.
 hook_body() {
@@ -82,6 +83,46 @@ if [ -n "$found" ]; then
 fi
 HOOK
       ;;
+    post-commit|post-merge)
+      trigger=${1#post-}
+      cat <<HOOK
+#!/bin/sh
+# delivery-workflow: git hook
+# Reindexa en segundo plano la documentación del proyecto con setup-docs-rag.mjs, tras un ${trigger}.
+# Nunca bloquea: sale con 0 en cuanto lanza el reindexado, y también si no hay nada que reindexar.
+root=\$(git rev-parse --show-toplevel 2>/dev/null) || root=\$(pwd)
+inv=\$root/.docs-rag/inventory.json
+[ -f "\$inv" ] || exit 0
+# Sin un paquete del ecosistema «project» indexado (sin RAG, o montado con --no-project), no se lanza node.
+awk '
+  /"ecosystem"[[:space:]]*:[[:space:]]*"project"/ { seen = 1 }
+  seen && /^ *} *\$/ { seen = 0 }
+  seen && /"status"[[:space:]]*:[[:space:]]*"indexed"/ { ok = 1; exit }
+  END { if (!ok) exit 1 }
+' "\$inv" || exit 0
+
+# La skill está en .claude/skills (Claude Code) o en .agents/skills (opencode, Cursor, Codex):
+# primero en la raíz del worktree y después en la copia principal.
+main=
+common=\$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=
+[ "\$(basename "\$common")" = .git ] && main=\$(dirname "\$common")
+script=
+for base in "\$root" "\$main"; do
+  [ -n "\$base" ] || continue
+  for dir in .claude/skills .agents/skills; do
+    if [ -f "\$base/\$dir/setup-docs-rag/scripts/setup-docs-rag.mjs" ]; then
+      script="\$base/\$dir/setup-docs-rag/scripts/setup-docs-rag.mjs"
+      break 2
+    fi
+  done
+done
+[ -n "\$script" ] || exit 0
+
+# Segundo plano: sin heredar la terminal del ${trigger}, la entrada cerrada y las salidas descartadas: reindex escribe su línea en el log.
+nohup node "\$script" reindex --trigger ${trigger} </dev/null >/dev/null 2>&1 &
+exit 0
+HOOK
+      ;;
   esac
 }
 
@@ -95,7 +136,7 @@ valid_hook() {
 
 if [[ "${1:-}" == --run ]]; then
   if [[ $# -lt 2 ]] || ! valid_hook "$2"; then
-    echo "Uso: install-git-hooks.sh --run commit-msg|pre-commit [ARGUMENTO...]" >&2
+    echo "Uso: install-git-hooks.sh --run commit-msg|pre-commit|post-commit|post-merge [ARGUMENTO...]" >&2
     exit 1
   fi
   name=$2
@@ -170,17 +211,19 @@ fi
 
 # La línea que encadena el hook del paquete en uno ajeno. Lleva la ruta absoluta de este script: el hook
 # ajeno corre también en otros worktrees, que quizá no tienen la skill en la misma ruta relativa.
-# Si el script ya no está, avisa por stderr y deja pasar el commit.
+# post-merge pasa el argumento de git que dice si fue un squash, como commit-msg pasa el fichero del
+# mensaje; pre-commit y post-commit pasan todo lo que git les dé. Si el script ya no está, avisa por
+# stderr y deja pasar el commit.
 self=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
 chain_line() {
   local args='"$@"'
-  [[ "$1" == commit-msg ]] && args='"$1"'
+  [[ "$1" == commit-msg || "$1" == post-merge ]] && args='"$1"'
   printf 'if [ -f "%s" ]; then bash "%s" --run %s %s || exit $?; else echo "delivery-workflow: no encuentro %s. El hook %s no se ha comprobado." >&2; fi %s' \
     "$self" "$self" "$1" "$args" "$self" "$1" "$marker"
 }
 
 if [[ -n "$custom" ]]; then
-  echo "core.hooksPath apunta a ${custom}: no escribo ningún hook. Si lo gestiona otra herramienta, añade estas líneas a su commit-msg y a su pre-commit:"
+  echo "core.hooksPath apunta a ${custom}: no escribo ningún hook. Si lo gestiona otra herramienta, añade estas líneas a su commit-msg, pre-commit, post-commit y post-merge:"
   for name in "${hooks[@]}"; do
     echo "  ${name}: $(chain_line "$name")"
   done

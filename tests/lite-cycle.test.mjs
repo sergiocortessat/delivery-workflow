@@ -73,3 +73,12 @@ test("spec_corta_trae_la_task_de_pedir_la_revision", () => {
   const stepOne = liteSection().split("\n1. ")[1]?.split("\n2. ")[0] ?? "";
   assert.match(stepOne, /cuatro tasks \(el cambio, su comprobación, el commit y pedir la revisión\)/);
 });
+
+test("ciclo_lite_lanza_el_script_antes_y_despues_del_code_tester", () => {
+  // Escenario 11: como en el ciclo completo, el script va antes del code-tester y --only tests después.
+  const lite = liteSection();
+  const step = lite.split("2. **")[1]?.split("3. **")[0] ?? "";
+  assert.ok(step, "el ciclo lite debe tener el paso 2");
+  assert.match(step, /esa ronda es el cierre del bloque de código: como en el ciclo completo, `checks\.mjs run --baseline <tmp>\/delivery-<N>-r0-1\/checks-baseline\.json` antes y `checks\.mjs run --baseline <tmp>\/delivery-<N>-r0-1\/checks-baseline\.json --only tests` después; con `fail`, no se lanza y la ronda falla con las comprobaciones del script/);
+  assert.match(step, /comentario `<!-- Ronda 1 -->` con su línea `Tasks:` y su línea `Comprobaciones:`/);
+});

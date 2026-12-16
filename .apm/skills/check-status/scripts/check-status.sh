@@ -551,6 +551,16 @@ fi
 echo "Reglas: ${rules:-no se pudo comprobar (falta Node o el script rules-status.mjs)}"
 if [[ "$gates" == yes ]]; then
   constitution_docs_lines
+  # RAG del proyecto: solo con --gates y con .docs-rag/inventory.json en la raíz. Nunca para el script.
+  if [[ -f "$root/.docs-rag/inventory.json" ]]; then
+    rag_script="$(dirname "${BASH_SOURCE[0]}")/rag-status.mjs"
+    if command -v node >/dev/null 2>&1 && [[ -f "$rag_script" ]]; then
+      rag=$(node "$rag_script" --root "$root" 2>/dev/null) || rag=""
+    else
+      rag=""
+    fi
+    echo "RAG del proyecto: ${rag:-no se pudo comprobar (falta Node o el script rag-status.mjs)}"
+  fi
 fi
 
 # Modelos de los agentes. Nunca para el script: si algo falla, se dice y se sigue.
