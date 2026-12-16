@@ -21,14 +21,12 @@ description: "Orquestador del ciclo: reconoce el momento y llama a quien toca. U
 
 1. **Recepción:** La petición y `check-status`, con la rama base.
 2. **Validación:** Elige un solo momento según el estado real.
-   - Si `Constitución:` no dice `hecha`, para en cualquier momento antes de crear la issue, la rama, la pull request o lanzar un subagente, con motivo: `/setup-constitution`; por artefactos, no de haber ejecutado la skill.
+   - Si `Constitución:` no dice `hecha`, para en cualquier momento antes de crear la issue, la rama, la pull request o lanzar un subagente. Detalle en `delivery-workflow/references/gates.md`.
    - Sin token válido, `gh`, `curl` o Node 24+: para.
    - Si `Mode:` no es `team` ni `simple`, para con su motivo.
    - Si `Reglas:` no dice «activas», para antes de crear la issue o de lanzar un subagente con motivo y orden (el de `check-status`). Guardar un trozo, pedir revisión y revisar una PR siguen.
    - Avisa una vez de `Modelos:`, `OpenCode:` y `Hooks de git:`; lanza `install-git-hooks.sh` si faltan o están desactualizados y sigue.
-   - Antes de la primera ronda de código, resuelve lo desfasado de `Documentación:`; las tareas que solo cambian documentación pasan sin esta compuerta.
-     - `Context7:`: pregunta una sola vez si añade lo que falta al mapeo. Con confirmación, escribe los nombres dentro de `<!-- delivery-workflow:context7 -->` y `<!-- /delivery-workflow:context7 -->` en `AGENTS.md` o `CLAUDE.md`. Con un no, parada dura sin escape: una línea con qué falta y el paso único.
-     - `RAG:` con `docs-rag` registrado: ofrece `/setup-docs-rag` con su confirmación propia; nunca reindexa desatendido. Si queda una fuente sin resolver, no empieces el código.
+   - Compuertas: pasa `check-status --gates` al empezar la tarea, antes de crear la issue, la rama o la pull request, y otra vez antes de la primera ronda de código. Informa `Constitución:` y `Documentación:`; la parada es dura, y las tareas que solo cambian documentación pasan sin la compuerta. Detalle en `delivery-workflow/references/gates.md`.
    - Antes de crear la issue: con problema, resultado, alcance, comprobación y tipo claros, créala; con dudas, `help-me-to-think`.
 3. **Procesamiento:** Sin esperar un sí entre pasos; confirma cada uno.
    - **Pensar la tarea:** `help-me-to-think`.

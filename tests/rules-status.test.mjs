@@ -216,12 +216,21 @@ test("el_orquestador_para_sin_constitucion_en_cualquier_momento", () => {
   assert.match(bullet, /rama/, "no crea la rama");
   assert.match(bullet, /pull request/, "no crea la pull request");
   assert.match(bullet, /subagente|continuar una tarea/, "no lanza subagentes ni continúa tareas");
-  assert.match(bullet, /\/setup-constitution/, "indica /setup-constitution");
-  assert.match(bullet, /motivo/, "enseña el motivo");
-  assert.match(bullet, /artefactos/, "la compuerta depende de los artefactos");
-  assert.match(bullet, /no de haber ejecutado la skill/, "no depende de haber ejecutado la skill");
-  assert.doesNotMatch(bullet, /CLAUDE\.md/, "CLAUDE.md no participa en la compuerta de constitución");
+  assert.match(bullet, /references\/gates\.md/, "enlaza la referencia de compuertas");
   assert.ok(validacion.indexOf("Constitución:") < validacion.indexOf("Antes de crear la issue"));
+
+  // El detalle (motivo, paso, artefactos y CLAUDE.md fuera) vive en references/gates.md, sección «## Constitución».
+  const gates = read(".apm/skills/delivery-workflow/references/gates.md");
+  const section = gates.split(/^## Constitución\s*$/m)[1]?.split(/^## /m)[0] ?? "";
+  assert.ok(section.length > 0, "references/gates.md tiene la sección ## Constitución");
+  assert.match(section, /\/setup-constitution/, "indica /setup-constitution");
+  assert.match(section, /motivo/, "enseña el motivo");
+  assert.match(section, /artefactos/, "la compuerta depende de los artefactos");
+  assert.match(section, /no de haber ejecutado la skill/, "no depende de haber ejecutado la skill");
+  assert.match(section, /en cualquier momento/, "aplica en cualquier momento del flujo");
+  assert.match(section, /antes de crear la issue/, "para antes de crear la issue");
+  assert.match(section, /subagente/, "no lanza subagentes");
+  assert.doesNotMatch(section, /CLAUDE\.md/, "CLAUDE.md no participa en la compuerta de constitución");
 });
 
 test("el_orquestador_para_sin_reglas_activas", () => {

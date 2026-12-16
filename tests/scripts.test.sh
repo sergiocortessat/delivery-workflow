@@ -292,8 +292,8 @@ check "check-status informa de Node" grep -q "^Node:" <<<"$status"
 check "check-status informa de la pull request" grep -q "^Pull request: #9 CHANGES_REQUESTED issue #1" <<<"$status"
 
 # check-status: constitución y documentación de dependencias.
-const_line() { "${skills}/check-status/scripts/check-status.sh" | grep "^Constitución:"; }
-docs_line() { "${skills}/check-status/scripts/check-status.sh" | grep "^Documentación:"; }
+const_line() { "${skills}/check-status/scripts/check-status.sh" --gates | grep "^Constitución:"; }
+docs_line() { "${skills}/check-status/scripts/check-status.sh" --gates | grep "^Documentación:"; }
 check "check-status dice constitución ausente sin ficheros" test "$(const_line)" = "Constitución: ausente (falta docs/CONSTITUTION.md; falta AGENTS.md)."
 check "check-status dice documentación al día sin dependencias" test "$(docs_line)" = "Documentación: al día."
 guard
