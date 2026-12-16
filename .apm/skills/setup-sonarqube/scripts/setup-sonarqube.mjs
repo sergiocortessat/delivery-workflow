@@ -675,11 +675,11 @@ const normalizeIssuePath = (path) => {
 export async function gateAll({ root, opts, env = { exists: false, sonarToken: null }, processEnv = process.env, probe = defaultProbe, exec = localExec, fetchFn = globalThis.fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), now = () => Date.now(), pollMs = GATE_POLL_MS }) {
   const unavailable = (motivo) => ({ available: false, motivo });
 
-  // 1. SonarQube local activado: compose y properties con la marca de la skill.
+  // 1. SonarQube local activado: compose y properties presentes, aunque estén editados.
   const propertiesState = fileState(readIfExists(join(root, PROPERTIES_REL)));
   const composeState = fileState(readIfExists(join(root, COMPOSE_REL)));
-  if (propertiesState !== "igual" || composeState !== "igual") {
-    return unavailable(`SonarQube local no está activado en este proyecto: ${PROPERTIES_REL} y ${COMPOSE_REL} deben existir con la marca de la skill. Lanza apply.`);
+  if (propertiesState === "ausente" || composeState === "ausente") {
+    return unavailable(`SonarQube local no está activado en este proyecto: ${PROPERTIES_REL} y ${COMPOSE_REL} deben existir. Lanza apply.`);
   }
 
   // 2. La copia de trabajo está en el commit revisado.
@@ -755,38 +755,54 @@ export async function gateAll({ root, opts, env = { exists: false, sonarToken: n
     return unavailable(`No se pudo obtener el diff de la PR: ${redact(tail(e?.stderr || e?.message), token)}`);
   }
   const { added, renames } = parseDiffAdded(diffText);
+  const addedPaths = [...added].filter(([, lines]) => lines.size > 0).map(([file]) => file);
+  if (addedPaths.length === 0) return { available: true, blocking: [], other: [] };
 
   const issues = [];
   const seen = new Set();
-  let page = 1;
-  let fetched = 0;
-  let total = null;
-  for (;;) {
-    const url = `${SERVER_URL}/api/issues/search?componentKeys=${encodeURIComponent(projectKey)}&resolved=false&ps=500&p=${page}`;
-    const r = await getJson(fetchFn, url, auth);
-    if (r.status !== 200 || !r.body || typeof r.body !== "object" || !Array.isArray(r.body.issues)) {
-      return unavailable("La API de SonarQube devolvió una respuesta inválida al consultar los problemas.");
-    }
-    const pageIssues = r.body.issues;
-    const reportedRaw = r.body.total ?? r.body.paging?.total;
-    if (reportedRaw !== undefined && reportedRaw !== null && Number.isFinite(Number(reportedRaw))) total = Number(reportedRaw);
-    for (const issue of pageIssues) {
-      fetched++;
-      if (!issue || typeof issue !== "object") return unavailable("La API de SonarQube devolvió un problema inválido.");
-      const key = issue.key ?? issue.id;
-      if (key !== undefined && key !== null) {
-        if (seen.has(key)) continue;
-        seen.add(key);
+  const ISSUES_BATCH_SIZE = 50;
+  const ISSUES_MAX_BATCH_TOTAL = 10000;
+  for (let offset = 0; offset < addedPaths.length; offset += ISSUES_BATCH_SIZE) {
+    const components = addedPaths.slice(offset, offset + ISSUES_BATCH_SIZE).map((file) => `${projectKey}:${file}`);
+    let page = 1;
+    let fetched = 0;
+    let total = null;
+    for (;;) {
+      const url = `${SERVER_URL}/api/issues/search?components=${encodeURIComponent(components.join(","))}&resolved=false&ps=500&p=${page}`;
+      const r = await getJson(fetchFn, url, auth);
+      if (r.status !== 200 || !r.body || typeof r.body !== "object" || !Array.isArray(r.body.issues)) {
+        return unavailable("La API de SonarQube devolvió una respuesta inválida al consultar los problemas.");
       }
-      issues.push(issue);
+      const pageIssues = r.body.issues;
+      const reportedRaw = r.body.total ?? r.body.paging?.total;
+      if (reportedRaw !== undefined && reportedRaw !== null && Number.isFinite(Number(reportedRaw))) total = Number(reportedRaw);
+      if (total !== null && total > ISSUES_MAX_BATCH_TOTAL) {
+        return unavailable("demasiados problemas abiertos en los ficheros de la PR para consultarlos");
+      }
+      for (const issue of pageIssues) {
+        fetched++;
+        if (!issue || typeof issue !== "object") return unavailable("La API de SonarQube devolvió un problema inválido.");
+        const key = issue.key ?? issue.id;
+        if (key !== undefined && key !== null) {
+          if (seen.has(key)) continue;
+          seen.add(key);
+        }
+        issues.push(issue);
+      }
+      if (pageIssues.length === 0) break;
+      if (total !== null) {
+        if (fetched >= total) break;
+      } else {
+        if (fetched > ISSUES_MAX_BATCH_TOTAL) {
+          return unavailable("demasiados problemas abiertos en los ficheros de la PR para consultarlos");
+        }
+        if (pageIssues.length < 500) break;
+        if (fetched >= ISSUES_MAX_BATCH_TOTAL) {
+          return unavailable("demasiados problemas abiertos en los ficheros de la PR para consultarlos");
+        }
+      }
+      page++;
     }
-    if (pageIssues.length === 0) break;
-    if (total !== null) {
-      if (fetched >= total) break;
-    } else if (pageIssues.length < 500) {
-      break;
-    }
-    page++;
   }
 
   // 8. Filtro por fichero y línea añadida, y clasificación.

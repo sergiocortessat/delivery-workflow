@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -694,7 +694,9 @@ function fakeGateExec({ head = SHA, diff = "", scanFail = null, report = "ceTask
 }
 
 // fetch doble para gate: las rutas de analyze más ce/task e issues/search por páginas.
-function gateFetch({ up = true, valid = true, visible = true, taskStatus = "SUCCESS", taskStatuses = null, invalidTask = false, invalidSearch = false, issues = [], pages = null } = {}) {
+// batches: primera componente de una tanda -> páginas de esa tanda (la paginación vuelve a empezar en cada una);
+// searchTotal: total que la API informa en issues/search aunque las páginas traigan menos.
+function gateFetch({ up = true, valid = true, visible = true, taskStatus = "SUCCESS", taskStatuses = null, invalidTask = false, invalidSearch = false, issues = [], pages = null, batches = null, searchTotal = null } = {}) {
   const calls = [];
   let taskCall = 0;
   const fn = async (url, opts = {}) => {
@@ -710,8 +712,9 @@ function gateFetch({ up = true, valid = true, visible = true, taskStatus = "SUCC
     if (url.includes("/api/issues/search")) {
       if (invalidSearch) return { status: 200, json: async () => "cuerpo sin forma de API" };
       const page = Number(/[?&]p=(\d+)/.exec(url)?.[1] ?? 1);
-      const list = Array.isArray(pages) ? (pages[page - 1] ?? []) : issues;
-      const total = Array.isArray(pages) ? pages.flat().length : issues.length;
+      const batch = batches ? batches[decodeURIComponent(/[?&]components=([^&]*)/.exec(url)?.[1] ?? "").split(",")[0]] : null;
+      const list = batch ? (batch[page - 1] ?? []) : Array.isArray(pages) ? (pages[page - 1] ?? []) : issues;
+      const total = searchTotal ?? (batch ? batch.flat().length : Array.isArray(pages) ? pages.flat().length : issues.length);
       return { status: 200, json: async () => ({ issues: list, total, paging: { pageIndex: page, pageSize: 500, total } }) };
     }
     throw new Error(`URL inesperada: ${url}`);
@@ -746,7 +749,7 @@ test("gate valida argumentos y timeout (CB-03)", () => {
   assert.throws(() => parseArgs(["analyze", "--base", "b"]), expectCode(2, /--base está retirada/), "--base sigue retirada fuera de gate");
 });
 
-test("gate no disponible sin configuración marcada (Escenario 1)", async () => {
+test("gate no disponible si falta properties o compose", async () => {
   const scan = fakeGateExec();
   const http = gateFetch();
   const root = project({ files: PY, env: `SONAR_TOKEN=${TOKEN}\n` });
@@ -755,12 +758,45 @@ test("gate no disponible sin configuración marcada (Escenario 1)", async () => 
   assert.match(out.motivo, /SonarQube local no está activado/);
   assert.equal(scan.runs.length, 0, "no lanza el scanner ni consulta git");
   assert.equal(http.calls.length, 0, "no llama a la API");
-  // Con los ficheros editados a mano tampoco vale: la marca tiene que estar intacta.
-  const editado = await gateRoot();
-  writeFileSync(join(editado, PROPERTIES_REL), `${readFileSync(join(editado, PROPERTIES_REL), "utf8")}sonar.extra=1\n`);
-  const out2 = JSON.parse(await gate(editado, [], { exec: scan.exec, probe: fakeProbe().fn, fetchFn: http.fn }));
-  assert.equal(out2.available, false);
-  assert.match(out2.motivo, /no está activado/);
+  // Falta uno solo de los dos ficheros: mismo corte, antes de leer HEAD.
+  for (const rel of [PROPERTIES_REL, COMPOSE_REL]) {
+    const manco = await gateRoot();
+    rmSync(join(manco, rel));
+    const sinUno = JSON.parse(await gate(manco, [], { exec: scan.exec, probe: fakeProbe().fn, fetchFn: http.fn }));
+    assert.equal(sinUno.available, false, rel);
+    assert.match(sinUno.motivo, /SonarQube local no está activado/, rel);
+    assert.equal(scan.runs.length, 0, `${rel}: sin scanner ni git`);
+    assert.equal(http.calls.length, 0, `${rel}: sin llamadas a la API`);
+  }
+});
+
+test("gate acepta properties editado y continúa al preflight", async () => {
+  const root = await gateRoot();
+  writeFileSync(join(root, PROPERTIES_REL), `${readFileSync(join(root, PROPERTIES_REL), "utf8")}sonar.extra=1\n`);
+  assert.equal(fileState(readFileSync(join(root, PROPERTIES_REL), "utf8")), "editado", "el hash de la marca queda roto");
+  const scan = fakeGateExec(); // HEAD coincide y diff vacío.
+  const http = gateFetch();
+  const out = JSON.parse(await gate(root, [], { exec: scan.exec, probe: fakeProbe().fn, fetchFn: http.fn }));
+  assert.equal(out.available, true, "un fichero editado no desactiva el gate");
+  assert.deepEqual(scan.runs[0].args, ["rev-parse", "HEAD"], "pasa a la comprobación de HEAD");
+  assert.ok(http.calls.some((c) => c.url.includes("/api/system/status")), "pasa al preflight del servidor");
+  assert.ok(http.calls.some((c) => c.url.includes("/api/authentication/validate")), "valida el token");
+  assert.equal(scan.runs.filter((r) => r.cmd === "docker").length, 1, "lanza el scanner");
+  assert.deepEqual(out, { available: true, blocking: [], other: [] });
+});
+
+test("gate acepta compose editado y continúa al preflight", async () => {
+  const root = await gateRoot();
+  writeFileSync(join(root, COMPOSE_REL), `${readFileSync(join(root, COMPOSE_REL), "utf8")}# nota de la persona\n`);
+  assert.equal(fileState(readFileSync(join(root, COMPOSE_REL), "utf8")), "editado", "el hash de la marca queda roto");
+  const scan = fakeGateExec(); // HEAD coincide y diff vacío.
+  const http = gateFetch();
+  const out = JSON.parse(await gate(root, [], { exec: scan.exec, probe: fakeProbe().fn, fetchFn: http.fn }));
+  assert.equal(out.available, true, "un fichero editado no desactiva el gate");
+  assert.deepEqual(scan.runs[0].args, ["rev-parse", "HEAD"], "pasa a la comprobación de HEAD");
+  assert.ok(http.calls.some((c) => c.url.includes("/api/system/status")), "pasa al preflight del servidor");
+  assert.equal(scan.runs.filter((r) => r.cmd === "docker").length, 1, "lanza el scanner con el compose editado");
+  assert.deepEqual(out, { available: true, blocking: [], other: [] });
 });
 
 test("gate no escanea si HEAD no coincide con --head (Escenario 2)", async () => {
@@ -959,7 +995,82 @@ test("gate pagina sin duplicar ni omitir problemas (CB-02)", async () => {
   const searchCalls = http.calls.filter((c) => c.url.includes("/api/issues/search"));
   assert.deepEqual(searchCalls.map((c) => /[?&]p=(\d+)/.exec(c.url)[1]), ["1", "2"]);
   assert.ok(searchCalls.every((c) => c.url.includes("resolved=false")), "solo problemas abiertos");
-  assert.ok(searchCalls[0].url.includes(`componentKeys=${KEY}`), "del proyecto analizado");
+  const componentes = decodeURIComponent(/[?&]components=([^&]*)/.exec(searchCalls[0].url)[1]).split(",");
+  assert.deepEqual(componentes, [`${KEY}:src/app.py`, `${KEY}:src/nuevo.py`], "consulta los componentes de las rutas añadidas, no todo el proyecto");
+});
+
+test("gate consulta solo componentes del diff por lotes y pagina cada lote", async () => {
+  const files = Array.from({ length: 60 }, (_, i) => `src/f${String(i).padStart(2, "0")}.py`);
+  const diff = files.flatMap((file) => [`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, "@@ -1,0 +2,1 @@", "+x = 1"]).join("\n");
+  const mk = (key, file, message, severity = "MAJOR") => issue({ key, severity, component: `${KEY}:${file}`, line: 2, rule: "python:L1", message });
+  const http = gateFetch({
+    batches: {
+      [`${KEY}:src/f00.py`]: [
+        [mk("L1", "src/f00.py", "tanda 1 página 1"), mk("L2", "src/f01.py", "tanda 1 página 1 más")],
+        [mk("L1", "src/f00.py", "repetido entre páginas"), mk("G1", "src/f49.py", "grave en la tanda 1", "CRITICAL")],
+      ],
+      [`${KEY}:src/f50.py`]: [[mk("L3", "src/f59.py", "tanda 2")]],
+    },
+  });
+  const out = JSON.parse(await gate(await gateRoot(), [], { exec: fakeGateExec({ diff }).exec, probe: fakeProbe().fn, fetchFn: http.fn }));
+  assert.equal(out.available, true);
+  assert.deepEqual(out.other.map((f) => f.message), ["tanda 1 página 1", "tanda 1 página 1 más", "tanda 2"], "ni duplica el repetido ni omite las tandas");
+  assert.deepEqual(out.blocking.map((f) => f.message), ["grave en la tanda 1"]);
+  const searchCalls = http.calls.filter((c) => c.url.includes("/api/issues/search"));
+  assert.equal(searchCalls.length, 3, "dos páginas de la primera tanda y una de la segunda");
+  const tandas = searchCalls.map((c) => decodeURIComponent(/[?&]components=([^&]*)/.exec(c.url)[1]).split(","));
+  assert.deepEqual(tandas[0], files.slice(0, 50).map((f) => `${KEY}:${f}`), "la primera tanda lleva 50 componentes del diff");
+  assert.deepEqual(tandas[1], tandas[0], "la segunda página repite los componentes de su tanda");
+  assert.deepEqual(tandas[2], files.slice(50).map((f) => `${KEY}:${f}`), "la última tanda lleva los 10 que sobran");
+  assert.deepEqual(searchCalls.map((c) => /[?&]p=(\d+)/.exec(c.url)[1]), ["1", "2", "1"], "la paginación vuelve a empezar en cada tanda");
+  assert.ok(searchCalls.every((c) => c.url.includes("resolved=false")), "solo problemas abiertos");
+  assert.ok(searchCalls.every((c) => !c.url.includes("componentKeys=")), "ya no consulta todo el proyecto");
+});
+
+test("gate devuelve no disponible cuando un lote supera diez mil problemas", async () => {
+  // Más de diez mil informados: la tanda se corta en la primera página, sin parciales ni página siguiente.
+  const fuera = gateFetch({ searchTotal: 10_001 });
+  const out = JSON.parse(await gate(await gateRoot(), [], { exec: fakeGateExec({ diff: DIFF }).exec, probe: fakeProbe().fn, fetchFn: fuera.fn }));
+  assert.equal(out.available, false);
+  assert.equal(out.motivo, "demasiados problemas abiertos en los ficheros de la PR para consultarlos");
+  assert.equal(out.blocking, undefined, "sin resultados parciales");
+  assert.equal(out.other, undefined, "sin resultados parciales");
+  const fueraCalls = fuera.calls.filter((c) => c.url.includes("/api/issues/search"));
+  assert.deepEqual(fueraCalls.map((c) => /[?&]p=(\d+)/.exec(c.url)[1]), ["1"], "no pide una página fuera del límite");
+  // Diez mil justos siguen siendo consultables: el límite es exclusivo.
+  const grave = (key) => issue({ key, severity: "CRITICAL", component: `${KEY}:src/app.py`, line: 3, rule: "python:L1", message: "en el límite" });
+  const justo = gateFetch({ pages: [[grave("K1")]], searchTotal: 10_000 });
+  const out2 = JSON.parse(await gate(await gateRoot(), [], { exec: fakeGateExec({ diff: DIFF }).exec, probe: fakeProbe().fn, fetchFn: justo.fn }));
+  assert.equal(out2.available, true);
+  assert.deepEqual(out2.blocking, [{ file: "src/app.py", line: 3, rule: "python:L1", message: "en el límite" }]);
+  assert.deepEqual(out2.other, []);
+});
+
+test("gate no consulta problemas si no hay rutas añadidas", async () => {
+  // Un diff que borra un fichero y quita líneas sin añadir ninguna: nada que consultar.
+  const diff = [
+    "diff --git a/src/borrado.py b/src/borrado.py",
+    "deleted file mode 100644",
+    "--- a/src/borrado.py",
+    "+++ /dev/null",
+    "@@ -1,2 +0,0 @@",
+    "-vieja",
+    "-vieja2",
+    "diff --git a/src/leido.py b/src/leido.py",
+    "--- a/src/leido.py",
+    "+++ b/src/leido.py",
+    "@@ -2,2 +2,0 @@",
+    "-quitada",
+    "-quitada2",
+    "",
+  ].join("\n");
+  const scan = fakeGateExec({ diff });
+  const http = gateFetch({ issues: [issue({ key: "N1", severity: "CRITICAL", component: `${KEY}:src/leido.py`, line: 2, rule: "python:S1", message: "no se consulta" })] });
+  const out = JSON.parse(await gate(await gateRoot(), [], { exec: scan.exec, probe: fakeProbe().fn, fetchFn: http.fn }));
+  assert.deepEqual(out, { available: true, blocking: [], other: [] }, "listas vacías");
+  assert.equal(scan.runs.filter((r) => r.cmd === "docker").length, 1, "el scanner analiza el commit de la PR igualmente");
+  assert.equal(http.calls.some((c) => c.url.includes("/api/ce/task")), true, "el análisis del commit se espera igual");
+  assert.equal(http.calls.filter((c) => c.url.includes("/api/issues/search")).length, 0, "sin rutas añadidas no se llama a la API de problemas");
 });
 
 test("la entrada del gate fija los códigos de salida: 0 sin Sonar, 2 por mal uso, 1 solo con graves (RF-04)", () => {
