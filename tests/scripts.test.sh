@@ -688,7 +688,8 @@ guard
 rm -rf .cursor
 
 # Las skills lanzan sus scripts con bash o node: así una regla de permisos vale para todos.
-commands=$(grep -rhoE '`[^`]*<carpeta de esta skill>/scripts/[^`]*`' "${skills}")
+# La mención descriptiva de checks.md («El script está en …») no es un lanzamiento.
+commands=$(grep -rhE '`[^`]*<carpeta de esta skill>/scripts/[^`]*`' "${skills}" | grep -v 'está en `' | grep -oE '`[^`]*<carpeta de esta skill>/scripts/[^`]*`')
 check "las skills nombran sus scripts" test -n "$commands"
 check "las skills lanzan sus scripts con bash o node" bash -c '! grep -vE "^\`(bash|node) " <<<"$1"' _ "$commands"
 
@@ -899,11 +900,11 @@ check "delivery-workflow nombra legal-advisor en herramientas" grep -qF '**Subag
 check "delivery-workflow acepta en simple mode los cambios descritos en el chat" bash -c "grep -qF 'Puede describirlos en el mismo mensaje' '$dw' && grep -qF 'si el mensaje describe cambios, los lleva con las palabras de la persona' '$dw'"
 check "concept-developer cuenta los cambios pedidos en el chat" grep -qF 'Si el encargo trae cambios pedidos en el chat, cuentan como pedidos' "${package}/.apm/agents/concept-developer.agent.md"
 # delivery-workflow: limpieza del contexto (pasos 2.4, 2.5, 3.1 y 3.7) y listas desde el fichero de reporte (pasos 2.3 y 3.3).
-check "delivery-workflow limpia el contexto entre rondas, antes del cierre y antes del paso 3.7" bash -c '[[ $(grep -cF "resume en pocas líneas la huella, las tasks pendientes" "$1") -ge 4 ]] && [[ $(grep -cF "las observaciones anotadas, las respuestas legales y el primer \`CL-NN\` libre" "$1") -ge 4 ]] && [[ $(grep -cF "no vuelvas a usar" "$1") -ge 4 ]]' _ "$dw"
+check "delivery-workflow limpia el contexto entre rondas, antes del cierre y antes del paso 3.7" bash -c '[[ $(grep -cF "resume en pocas líneas la huella, las tasks pendientes" "$1") -ge 2 ]] && [[ $(grep -cF "las observaciones anotadas, las respuestas legales y el primer \`CL-NN\` libre" "$1") -ge 2 ]] && [[ $(grep -cF "no vuelvas a usar" "$1") -ge 3 ]] && grep -qF "resume como en el paso 2.4 añadiendo las comprobaciones fallidas" "$1" && grep -qF "resume como en el paso 2.5" "$1"' _ "$dw"
 check "delivery-workflow conserva el estado final antes del cierre" grep -qF 'el estado final (número de la última ronda y su veredicto)' "$dw"
 check "delivery-workflow descarta el reporte del concept-tester que falló antes del paso 3.7" bash -c 'grep -qF "no vuelvas a usar el reporte del \`concept-tester\` que falló" "$1" && grep -qF "su diff" "$1"' _ "$dw"
 check "delivery-workflow pide Reporte: en el encargo de los cuatro agentes del ciclo, con ruta por llamada y vuelta al chat" bash -c 'grep -qF "El encargo a \`code-developer\`, \`code-tester\`, \`concept-developer\` y \`concept-tester\` añade una línea \`Reporte: <ruta>\`" "$1" && grep -qF "uno por llamada" "$1" && grep -qF "\`<tmp>/delivery-<N>-r<ronda>-<paso>/<agente>.md\`" "$1" && grep -qF "sufijo \`-2\`" "$1" && grep -qF "devuelve el reporte completo en el chat" "$1"' _ "$dw"
-check "delivery-workflow toma las listas de lo que devuelve cada agente en los pasos 2.3 y 3.3, con el fichero solo si no caben" bash -c '[[ $(grep -cF "No leas el fichero de la línea \`Reporte:\` del encargo: solo si el agente dice que sus hallazgos no caben en lo que devolvió, toma de ese fichero los que faltan. Si ese fichero no existe o el agente devolvió el reporte completo en el chat, las toma de su respuesta" "$1") -ge 2 ]] && grep -qF "Construye el comentario \`<!-- Ronda N -->\` con las líneas que devolvió cada agente" "$1" && grep -qF "Construye el comentario \`<!-- Cierre -->\` con las líneas que devolvió cada agente" "$1"' _ "$dw"
+check "delivery-workflow toma las listas de lo que devuelve cada agente en los pasos 2.3 y 3.3, con el fichero solo si no caben" bash -c 'grep -qF "No leas el fichero de la línea \`Reporte:\`: solo lo que no quepa, como fija «Formato del encargo»" "$1" && grep -qF "si no existe o el agente devolvió el reporte completo en el chat, las toman de su respuesta" "$1" && grep -qF "con el fichero de la línea \`Reporte:\`, como en el paso 2.3" "$1" && grep -qF "Construye el comentario \`<!-- Ronda N -->\` con las líneas que devolvió cada agente" "$1" && grep -qF "Construye el comentario \`<!-- Cierre -->\` con las líneas que devolvió cada agente" "$1"' _ "$dw"
 check "delivery-workflow no cita ids de la spec de una issue" bash -c "! grep -qE '\\b(RF|RNF|CB|H)-[0-9]{2}\\b' '$dw'"
 
 # setup-discord-notifications: skill instalable y apagada por defecto.
