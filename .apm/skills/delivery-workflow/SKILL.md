@@ -21,14 +21,14 @@ description: "Orquestador del ciclo: reconoce el momento y llama a quien toca. U
 
 1. **Recepción:** La petición y `check-status`, con la rama base.
 2. **Validación:** Elige un solo momento según el estado real.
-   - Si `Constitución:` no dice `hecha`, para en cualquier momento antes de crear la issue, la rama o la pull request, de lanzar un subagente o continuar una tarea, con motivo: `/setup-constitution`; por artefactos, no de haber ejecutado la skill.
+   - Si `Constitución:` no dice `hecha`, para en cualquier momento antes de crear la issue, la rama, la pull request o lanzar un subagente, con motivo: `/setup-constitution`; por artefactos, no de haber ejecutado la skill.
    - Sin token válido, `gh`, `curl` o Node 24+: para.
    - Si `Mode:` no es `team` ni `simple`, para con su motivo.
    - Si `Reglas:` no dice «activas», para antes de crear la issue o de lanzar un subagente con motivo y orden (el de `check-status`). Guardar un trozo, pedir revisión y revisar una PR siguen.
    - Avisa una vez de `Modelos:`, `OpenCode:` y `Hooks de git:`; lanza `install-git-hooks.sh` si faltan o están desactualizados y sigue.
    - Antes de la primera ronda de código, resuelve lo desfasado de `Documentación:`; las tareas que solo cambian documentación pasan sin esta compuerta.
-     - `Context7:`: pregunta una sola vez si añade lo que falta al mapeo. Con confirmación, escribe los nombres dentro de `<!-- delivery-workflow:context7 -->` y `<!-- /delivery-workflow:context7 -->` en `AGENTS.md` o `CLAUDE.md`, sin tocar delimitadores ni resto. Con un no, parada dura sin escape: una línea con qué falta y el paso único.
-     - `RAG:` con `docs-rag` registrado: ofrece `/setup-docs-rag` con su confirmación propia; nunca reindexa desatendido. Si queda una fuente sin resolver, no empieces el código: una línea con qué falta y el paso único.
+     - `Context7:`: pregunta una sola vez si añade lo que falta al mapeo. Con confirmación, escribe los nombres dentro de `<!-- delivery-workflow:context7 -->` y `<!-- /delivery-workflow:context7 -->` en `AGENTS.md` o `CLAUDE.md`. Con un no, parada dura sin escape: una línea con qué falta y el paso único.
+     - `RAG:` con `docs-rag` registrado: ofrece `/setup-docs-rag` con su confirmación propia; nunca reindexa desatendido. Si queda una fuente sin resolver, no empieces el código.
    - Antes de crear la issue: con problema, resultado, alcance, comprobación y tipo claros, créala; con dudas, `help-me-to-think`.
 3. **Procesamiento:** Sin esperar un sí entre pasos; confirma cada uno.
    - **Pensar la tarea:** `help-me-to-think`.
@@ -93,7 +93,7 @@ Patrón de parseo:
 ^Task:\s+((?:TASK-[0-9]{2}(?:\s+TASK-[0-9]{2})*)|-)\s*$
 ```
 
-`Ronda: N` (1–7) casa con el comentario `<!-- Ronda N -->` y `Ronda: cierre` con `<!-- Cierre -->`. Lo parsea la telemetría.
+`Ronda: N` (1–7) casa con el comentario `<!-- Ronda N -->` y `Ronda: cierre` con `<!-- Cierre -->`.
 
 El encargo a `code-developer`, `code-tester`, `concept-developer` y `concept-tester` añade una línea `Reporte: <ruta>` con un fichero fuera del repositorio, uno por llamada: `<tmp>/delivery-<N>-r<ronda>-<paso>/<agente>.md` (`<tmp>/delivery-295-r5-2.2/code-tester.md`): `<N>` la issue, `<ronda>` la ronda de código de la llamada (en el cierre, la última) y `<paso>` el número del paso de «Ciclo completo» que la lanza. Si un mismo paso lanza dos veces el mismo agente con la misma ronda, la segunda lleva el sufijo `-2`. `<tmp>` es el directorio temporal del sistema. El fichero es temporal: solo sirve durante el ciclo. El agente deja ahí el reporte completo, lo publica en la issue con `issue-spec comment` (primera línea `<!-- Reporte <agente> -->`) y devuelve al chat como mucho 10 líneas: el veredicto, sus hallazgos con `fichero:línea` y el enlace al comentario. Si no puede escribirlo o el encargo no trae `Reporte:`, devuelve el reporte completo en el chat. Los comentarios de ronda y de cierre, el encargo de `legal-advisor` y el de la ronda siguiente toman las listas de esas líneas y enlazan el reporte; si el agente dice que no caben, toman las que faltan del fichero; si no existe o el agente devolvió el reporte completo en el chat, las toman de su respuesta.
 
@@ -101,7 +101,7 @@ El encargo a `code-developer`, `code-tester`, `concept-developer` y `concept-tes
 
 El **bloque** son las tasks de `code-developer`. Para el **Ciclo lite** (cualquier tipo de tarea de hasta tres ficheros nombrados), sigue `references/flows.md`.
 
-1. **Spec:** `concept-developer`, ronda 0. Escribe `## Spec`, `## Plan` y `## Tasks` (o con `issue-spec revision` si no se puede editar o hay cambios pedidos). El encargo nombra los ficheros que cita la issue, sin rangos de líneas: los rangos los localiza `concept-developer`. Si su reporte trae «Consultas legales», sigue el paso 4 antes de la ronda 1.
+1. **Spec:** `concept-developer`, ronda 0. Escribe `## Spec`, `## Plan` y `## Tasks` (o con `issue-spec revision` si no se puede editar o hay cambios pedidos). El encargo nombra los ficheros que cita la issue, sin rangos de líneas: los rangos los localiza `concept-developer`. Si su reporte trae «Consultas legales», sigue el paso 4 antes de la ronda 1. Con TASK-01 sin marcar, lanza un `code-tester` (`Ronda: 0`) para la suite de partida; márcala y ponla en `Tasks:` de la ronda 1.
 2. **Rondas de código:** Como máximo 7. `code-tester` entra solo en la ronda de la última task de `code-developer` y prueba todas las rondas juntas. En cada una:
    1. Si `issue-spec status N` da `Por agente: code-developer` pendiente, lo lanza o continúa según «Qué subagente» con la primera (`--section spec,plan --task TASK-NN --round R`).
    2. Tras esta task, si no queda ninguna de `code-developer` sin marcar, lanza un `code-tester` nuevo (`--section spec,plan` sin `--round`, y sus `--task`); si en esta ronda no se llamó a `code-developer`, su encargo lo dice. Si queda alguna, la ronda no lleva `code-tester`.
@@ -122,7 +122,7 @@ El **bloque** son las tasks de `code-developer`. Para el **Ciclo lite** (cualqui
       - **Código o tests:** Si alguna pide cambiar código o tests, también si se mezclan con documentación, añade la task de `code-developer` y la ronda siguiente la implementa; su línea 2 dice «task añadida».
       - **Ronda:** Tras una corrección hecha en la llamada, la ronda siguiente es solo el cierre nuevo: no lanza `code-developer` ni `code-tester`. Las dos primeras veces por issue no gasta ronda; desde la tercera, sí.
 4. **Consultas legales:** Si un reporte trae «Consultas legales». No gasta ronda (detalle en `references/flows.md`).
-   1. Un `legal-advisor` nuevo, una sola vez, con el bloque fijo (`Task: -`) y todas las consultas. Publica las respuestas en la issue.
+   1. Un `legal-advisor` nuevo, una sola vez, con el bloque fijo (`Task: -`) y todas las consultas.
    2. Sus huecos se preguntan a la persona en una tanda, con su respuesta recomendada.
    3. `concept-developer` con la ronda actual (0 si viene de la spec), las respuestas de `legal-advisor` y las de la persona: escribe los requisitos con `(CL-NN; artículo)` y, desde la ronda 1, añade la task que los recoge.
    4. Los ids `CL-NN` no se repiten en la issue: el encargo de `concept-developer` y de `concept-tester` lleva el primer id libre, que empieza en `CL-01`.
