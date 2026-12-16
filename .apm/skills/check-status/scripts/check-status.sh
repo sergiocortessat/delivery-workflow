@@ -3,6 +3,18 @@
 
 set -euo pipefail
 
+# --gates (repetible) añade las compuertas de constitución y documentación. Otro argumento falla antes de nada.
+gates=no
+for arg in "$@"; do
+  case "$arg" in
+    --gates) gates=yes ;;
+    *)
+      echo "Argumento no válido: ${arg}. Uso: check-status.sh [--gates]" >&2
+      exit 2
+      ;;
+  esac
+done
+
 root=$(git rev-parse --show-toplevel 2>/dev/null) || {
   echo "No es un repositorio git." >&2
   exit 1
@@ -537,7 +549,9 @@ if [[ -f "$rules_script" ]] && command -v node >/dev/null 2>&1; then
   rules=$(node "$rules_script" --root "$root" --tool "$active_tool" 2>/dev/null) || rules=""
 fi
 echo "Reglas: ${rules:-no se pudo comprobar (falta Node o el script rules-status.mjs)}"
-constitution_docs_lines
+if [[ "$gates" == yes ]]; then
+  constitution_docs_lines
+fi
 
 # Modelos de los agentes. Nunca para el script: si algo falla, se dice y se sigue.
 models_script="$(dirname "${BASH_SOURCE[0]}")/../../configure-models/scripts/configure-models.mjs"

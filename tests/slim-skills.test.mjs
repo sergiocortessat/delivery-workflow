@@ -13,8 +13,8 @@ test("delivery-workflow/SKILL.md pesa menos de 21762 bytes", () => {
   assert.ok(statSync(at(".apm/skills/delivery-workflow/SKILL.md")).size < 21762);
 });
 
-test("las skills se acortan en su propio SKILL.md, sin mandar su texto a references", () => {
-  // Se recorta prosa, no se mueve: cada SKILL.md conserva sus secciones.
+test("las skills se acortan en su propio SKILL.md; el detalle de las compuertas sí va a references/gates.md", () => {
+  // Se recorta prosa, no se mueve: cada SKILL.md conserva sus secciones. gates.md es el detalle nuevo de Validación.
   for (const moved of [
     "delivery-workflow/references/cycle-close.md",
     "delivery-workflow/references/encargo.md",

@@ -673,35 +673,47 @@ test("validacion_resuelve_documentacion_antes_de_la_primera_ronda", () => {
     block.push(lines[i]);
   }
   const text = block.join("\n");
+  // El detalle de Context7 y RAG vive en references/gates.md, sección «## Documentación».
+  const gates = readFileSync(join(SKILL_DIR, "references", "gates.md"), "utf8");
+  const docSection = gates.split(/^## Documentación\s*$/m)[1]?.split(/^## /m)[0] ?? "";
+  assert.ok(docSection.length > 0, "references/gates.md tiene la sección ## Documentación");
 
-  // Alcance: solo antes de la primera ronda de código; documentación sola pasa.
+  // Validación (SKILL.md): el orden de pasar --gates, el alcance y el enlace a la referencia.
+  assert.match(text, /`check-status --gates`/);
   assert.match(text, /antes de la primera ronda de código/i);
   assert.match(text, /solo cambian documentación|solo de documentación/);
-  assert.match(text, /pasan sin esta compuerta/);
+  assert.match(text, /parada es dura/);
+  assert.match(text, /references\/gates\.md/);
+
+  // Alcance de la referencia: solo antes de la primera ronda de código; documentación sola pasa.
+  assert.match(docSection, /antes de la primera ronda de código/i);
+  assert.match(docSection, /solo cambian documentación|solo de documentación/);
+  assert.match(docSection, /pasan sin esta compuerta/);
 
   // Context7: una sola pregunta, escritura dentro de los delimitadores y parada dura ante rechazo.
-  assert.match(text, /Context7:/);
-  assert.match(text, /una sola vez/);
-  assert.match(text, /confirmación/);
-  assert.match(text, /<!-- delivery-workflow:context7 -->/);
-  assert.match(text, /<!-- \/delivery-workflow:context7 -->/);
-  assert.match(text, /AGENTS\.md/);
-  assert.match(text, /CLAUDE\.md/);
-  assert.match(text, /con un no|rechaz/i);
-  assert.match(text, /sin escape|parada dura/);
-  assert.match(text, /una línea/);
-  assert.match(text, /qué falta/);
+  assert.match(docSection, /Context7:/);
+  assert.match(docSection, /una sola vez/);
+  assert.match(docSection, /confirmación/);
+  assert.match(docSection, /<!-- delivery-workflow:context7 -->/);
+  assert.match(docSection, /<!-- \/delivery-workflow:context7 -->/);
+  assert.match(docSection, /AGENTS\.md/);
+  assert.match(docSection, /CLAUDE\.md/);
+  assert.match(docSection, /con un no|rechaz/i);
+  assert.match(docSection, /sin escape|parada dura/);
+  assert.match(docSection, /una línea/);
+  assert.match(docSection, /qué falta/);
 
   // RAG: oferta con confirmación propia, sin reindexado desatendido, y parada si queda pendiente.
-  assert.match(text, /RAG:/);
-  assert.match(text, /docs-rag` registrado/);
-  assert.match(text, /\/setup-docs-rag/);
-  assert.match(text, /confirmación propia/);
-  assert.match(text, /nunca reindexa desatendido|no reindexes/);
-  assert.match(text, /sin resolver/);
-  assert.match(text, /no empieces el código|no empieza el código/);
+  assert.match(docSection, /RAG:/);
+  assert.match(docSection, /docs-rag` registrado/);
+  assert.match(docSection, /\/setup-docs-rag/);
+  assert.match(docSection, /confirmación propia/);
+  assert.match(docSection, /nunca reindexa desatendido|no reindexes/);
+  assert.match(docSection, /sin resolver/);
+  assert.match(docSection, /no empieces el código|no empieza el código/);
 
   // Convención de herramienta activa: sin listas de las cuatro herramientas.
+  assert.doesNotMatch(docSection, /opencode[^\n]*Cursor[^\n]*Codex/i);
   assert.doesNotMatch(text, /opencode[^\n]*Cursor[^\n]*Codex/i);
 });
 
