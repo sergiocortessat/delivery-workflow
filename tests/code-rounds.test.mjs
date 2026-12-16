@@ -73,3 +73,28 @@ test("paso_2_2_pasa_la_partida", () => {
     /`checks\.mjs run --baseline <tmp>\/delivery-<N>-r0-1\/checks-baseline\.json` antes y `checks\.mjs run --baseline <tmp>\/delivery-<N>-r0-1\/checks-baseline\.json --only tests` después/,
   );
 });
+
+// Escenario 2 de la issue #418: las tres frases devueltas por la revisión quedan fijadas, para que un recorte futuro no las quite sin que se note.
+test("frases_devueltas_del_recorte_quedan_fijadas", () => {
+  const skill = read(".apm/skills/delivery-workflow/SKILL.md");
+  const close = skill.split("3. **Cierre del bloque:**")[1]?.split("4. **Consultas legales:**")[0] ?? "";
+
+  // Paso 5 «Pasa»: marcan las tasks de preparación, implementación y verificación, no «todas».
+  assert.match(skill, /5\. \*\*Pasa\*\* con las tasks de preparación, implementación y verificación marcadas/);
+  assert.doesNotMatch(skill, /con todas las tasks marcadas/);
+
+  // Paso 3.7 «Solo documentación»: la task entra en `Tasks:` solo si `concept-tester` pasa.
+  const soloDocs = close.match(/^\s+- \*\*Solo documentación:\*\* (.*)$/m)?.[1] ?? "";
+  assert.match(
+    soloDocs,
+    /cuyo paso 3\.1 no lanza `concept-developer`: su task entra en `Tasks:` si `concept-tester` pasa/,
+    "paso 3.7: la task entra en `Tasks:` si `concept-tester` pasa",
+  );
+
+  // Paso 2.3: la línea `Tasks:` va vacía si falla el script o `code-tester`.
+  assert.match(
+    subStep(rounds(), 3),
+    /\(vacía si falla el script o `code-tester`\)/,
+    "paso 2.3: Tasks: vacía si falla el script o code-tester",
+  );
+});

@@ -557,28 +557,30 @@ test("encargo_del_ciclo_trae_reporte", () => {
   assert.match(para, /la ronda siguiente/, "el encargo de la ronda siguiente toma las listas del fichero");
 });
 
-function assertReadsListsFromReport(name, text, marker) {
+function assertReadsListsFromReport(name, text, marker, fallback) {
   assert.ok(text, `${name}: el paso existe`);
   assert.ok(text.includes(marker), `${name}: construye ${marker}`);
   assert.match(text, /las líneas que devolvió cada agente/, `${name}: usa las líneas que devolvió cada agente`);
   for (const field of ["veredicto", "recuento de sus listas", "sus hallazgos con `fichero:línea`", "enlace a su reporte", "huella si cambió"]) {
     assert.ok(text.includes(field), `${name}: las líneas traen ${field}`);
   }
+  // La prosa repetida se recorta: el paso remite a «Formato del encargo», donde viven las reglas del fichero.
   assert.match(
     text,
-    /No leas el fichero de la línea `Reporte:` del encargo: solo si el agente dice que sus hallazgos no caben en lo que devolvió, toma de ese fichero los que faltan/,
+    /No leas el fichero de la línea `Reporte:`: solo lo que no quepa, como fija «Formato del encargo»/,
     `${name}: el fichero solo para lo que no cabe`,
   );
   assert.ok(
-    text.includes("Si ese fichero no existe o el agente devolvió el reporte completo en el chat, las toma de su respuesta"),
-    `${name}: vuelve al chat si no hay fichero`,
+    fallback.includes("si no existe o el agente devolvió el reporte completo en el chat, las toman de su respuesta"),
+    `${name}: la regla del fichero inexistente vive en «Formato del encargo»`,
   );
   assert.match(text, /la línea `Tasks:`/, `${name}: conserva la línea Tasks:`);
 }
 
 test("comentario_de_ronda_lee_listas_del_fichero", () => {
   const s23 = step(roundsText(), 3);
-  assertReadsListsFromReport("paso 2.3", s23, "`<!-- Ronda N -->`");
+  const format = readFileSync(SKILL, "utf8").split("#### Formato del encargo")[1]?.split("#### Ciclo completo")[0] ?? "";
+  assertReadsListsFromReport("paso 2.3", s23, "`<!-- Ronda N -->`", format);
   for (const field of [
     "la task trabajada",
     "`code-developer` y `code-tester`",
@@ -627,16 +629,17 @@ test("instrucciones_no_citan_ids_de_la_spec", () => {
 test("vuelta_al_chat_del_orquestador_sin_fichero", () => {
   const skill = readFileSync(SKILL, "utf8");
   const format = skill.split("#### Formato del encargo")[1]?.split("#### Ciclo completo")[0] ?? "";
-  const back = "Si ese fichero no existe o el agente devolvió el reporte completo en el chat, las toma de su respuesta";
   assert.ok(
     format.includes("si no existe o el agente devolvió el reporte completo en el chat, las toman de su respuesta"),
     "Formato del encargo: el orquestador toma las listas de la respuesta del agente",
   );
   assert.match(format, /devuelve el reporte completo en el chat/, "Formato del encargo: el agente devuelve el reporte completo sin fichero");
 
-  assert.ok(
-    step(roundsText(), 3).includes(back),
-    "paso 2.3: toma las listas de la respuesta del agente sin fichero",
+  // Sin fichero, las listas salen de la respuesta del agente: la regla vive en «Formato del encargo» y el paso 2.3 remite a ella.
+  assert.match(
+    step(roundsText(), 3),
+    /No leas el fichero de la línea `Reporte:`: solo lo que no quepa, como fija «Formato del encargo»/,
+    "paso 2.3: remite a «Formato del encargo» para el fichero y su ausencia",
   );
   // El cierre trata el fichero y su ausencia como el paso 2.3: la prosa repetida se recorta.
   assert.match(
