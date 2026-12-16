@@ -36,7 +36,7 @@ La carpeta de esta skill es la que contiene este `SKILL.md`. Rutas por herramien
        - `discarded`, cada una con su `reason`.
        - `manifests` y `warnings`.
      - `requirements`: `docker`, `ollama`, `uv`, `model` y `qdrant`, cada uno con `ok` y `detail`.
-     - `index`: si ya hay índice (`exists`), cuántos paquetes están `indexed`, cuáles quedaron en `no_docs` y por qué, y los `chunks`; con documentos del proyecto, su resumen `project` (`files`, `indexed`, `changed`) y el último `reindex`: cuándo fue y, si se saltó, por qué. `legacy: true` si solo hay un índice del formato anterior.
+     - `index`: si ya hay índice (`exists`), cuántos paquetes están `indexed`, cuáles quedaron en `no_docs` y por qué, y los `chunks`; con documentos del proyecto, su resumen `project` (`files`, `indexed`, `changed`, `new`: los de la lista actual aún sin indexar) y el último `reindex`: cuándo fue y, si se saltó, por qué. `legacy: true` si solo hay un índice del formato anterior.
      - `tools`: el fichero de config del proyecto y si `docs-rag` está registrado en cada herramienta (`registered`).
    - `apply`: hace todo el proceso:
      1. Comprueba los requisitos. Si falta alguno, para sin tocar nada.
