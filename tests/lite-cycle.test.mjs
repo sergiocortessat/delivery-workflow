@@ -79,6 +79,6 @@ test("ciclo_lite_lanza_el_script_antes_y_despues_del_code_tester", () => {
   const lite = liteSection();
   const step = lite.split("2. **")[1]?.split("3. **")[0] ?? "";
   assert.ok(step, "el ciclo lite debe tener el paso 2");
-  assert.match(step, /esa ronda es el cierre del bloque de código: como en el ciclo completo, `checks\.mjs run` antes y `--only tests` después; con `fail`, no se lanza y la ronda falla con las comprobaciones del script/);
+  assert.match(step, /esa ronda es el cierre del bloque de código: como en el ciclo completo, `checks\.mjs run --baseline <tmp>\/delivery-<N>-r0-1\/checks-baseline\.json` antes y `checks\.mjs run --baseline <tmp>\/delivery-<N>-r0-1\/checks-baseline\.json --only tests` después; con `fail`, no se lanza y la ronda falla con las comprobaciones del script/);
   assert.match(step, /comentario `<!-- Ronda 1 -->` con su línea `Tasks:` y su línea `Comprobaciones:`/);
 });

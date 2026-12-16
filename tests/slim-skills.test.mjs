@@ -62,7 +62,7 @@ test("code-tester ejecuta solo su test dirigido y ya no lanza las comprobaciones
   assert.match(tester, /sin comandos en `AGENTS.md`, ejecuta una sola vez la suite completa con el comando del plan/);
   assert.match(tester, /en el ciclo lite, su única ronda/);
   assert.match(tester, /localiza el pasaje con `grep -n` y lee solo su rango con `sed -n` o con `read` \(`offset` y `limit`\); no vuelques ficheros enteros con `cat`/);
-  assert.match(read(".apm/skills/delivery-workflow/references/flows.md"), /esa ronda es el cierre del bloque de código: como en el ciclo completo, `checks\.mjs run` antes y `--only tests` después; con `fail`, no se lanza y la ronda falla con las comprobaciones del script/);
+  assert.match(read(".apm/skills/delivery-workflow/references/flows.md"), /esa ronda es el cierre del bloque de código: como en el ciclo completo, `checks\.mjs run --baseline <tmp>\/delivery-<N>-r0-1\/checks-baseline\.json` antes y `checks\.mjs run --baseline <tmp>\/delivery-<N>-r0-1\/checks-baseline\.json --only tests` después; con `fail`, no se lanza y la ronda falla con las comprobaciones del script/);
 });
 
 test("review-pr sin checks que decidan comprueba en local y con fail para sin agentes", () => {

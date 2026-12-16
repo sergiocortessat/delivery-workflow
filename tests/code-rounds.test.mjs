@@ -16,17 +16,17 @@ test("code_tester_entra_solo_en_la_ronda_de_la_ultima_task", () => {
   assert.match(steps, /`code-tester` entra solo en la ronda de la última task de `code-developer` y prueba todas las rondas juntas/);
   assert.match(steps, /Las comprobaciones las decide `checks\.mjs`, el script de esta skill \(`references\/checks\.md`\), lanzado por ti/);
   // Escenario 10: la task de code-developer se marca solo si el script da pass o none.
-  assert.match(subStep(steps, 1), /Tras su task, lanza `checks\.mjs run --only lint,format,boundaries`: la task se marca solo si da `pass` o `none`/);
+  assert.match(subStep(steps, 1), /Tras su task, lanza `checks\.mjs run --baseline <partida> --only lint,format,boundaries`: la task se marca solo si da `pass` o `none`/);
   // Escenario 5: con `fail` antes del `code-tester`, no se lanza `code-tester`.
   assert.match(
     subStep(steps, 2),
-    /Si después de esta task no queda ninguna de `code-developer` sin marcar, lanza `checks\.mjs run`: con `fail`, no lances al `code-tester` y la ronda falla como en el paso 2\.5/,
+    /Si después de esta task no queda ninguna de `code-developer` sin marcar, lanza `checks\.mjs run --baseline <partida>`: con `fail`, no lances al `code-tester` y la ronda falla como en el paso 2\.5/,
   );
   assert.match(
     read(".apm/skills/delivery-workflow/references/checks.md"),
     /con `fail` antes del `code-tester`, el `code-tester` no se lanza y la ronda falla/,
   );
-  assert.match(subStep(steps, 2), /lanza un `code-tester` nuevo \(`--section spec,plan` sin `--round`, y sus `--task`\), y cuando devuelva, `checks\.mjs run --only tests`/);
+  assert.match(subStep(steps, 2), /lanza un `code-tester` nuevo \(`--section spec,plan` sin `--round`, y sus `--task`\), y cuando devuelva, `checks\.mjs run --baseline <partida> --only tests`/);
   assert.match(subStep(steps, 2), /Si queda alguna, la ronda no lleva `code-tester`/);
   // La línea Comprobaciones: cita el comando que falló, no la salida entera.
   assert.match(subStep(steps, 3), /la línea `Comprobaciones:` con el veredicto del script por comando, citando el que falló y sus líneas, no la salida entera; con `none`, «sin comandos en `AGENTS.md`» y las ejecutan los agentes como hasta hoy/);
@@ -51,4 +51,25 @@ test("rondas_de_codigo_siguen_por_capa", () => {
   );
   // Escenario 4: code-tester entra siempre nuevo, aunque code-developer se continúe.
   assert.match(subStep(rounds(), 2), /lanza un `code-tester` nuevo/);
+});
+
+test("paso_2_2_pasa_la_partida", () => {
+  // Escenario 6: los checks.mjs run del paso 2.2 llevan --baseline con la partida.
+  assert.match(subStep(rounds(), 2), /lanza `checks\.mjs run --baseline <partida>`/);
+  assert.match(subStep(rounds(), 2), /cuando devuelva, `checks\.mjs run --baseline <partida> --only tests`/);
+  // La partida se guarda en la ronda 0, junto al code-tester de la suite de partida.
+  assert.match(
+    read(".apm/skills/delivery-workflow/SKILL.md"),
+    /lanza un `code-tester` \(`Ronda: 0`\) para la suite de partida y `checks\.mjs run --save-baseline <tmp>\/delivery-<N>-r0-1\/checks-baseline\.json`, la `<partida>`/,
+  );
+  // Con preexisting en tests, la línea Comprobaciones: lo dice y el veredicto de la suite sigue siendo de code-tester.
+  assert.match(
+    subStep(rounds(), 3),
+    /con `preexisting` en tests, «tests: ya fallaban en la partida»: el veredicto de la suite lo sigue dando `code-tester`, que separa los tests nuevos de los viejos/,
+  );
+  // El ciclo lite alinea la partida con la misma ruta.
+  assert.match(
+    read(".apm/skills/delivery-workflow/references/flows.md"),
+    /`checks\.mjs run --baseline <tmp>\/delivery-<N>-r0-1\/checks-baseline\.json` antes y `checks\.mjs run --baseline <tmp>\/delivery-<N>-r0-1\/checks-baseline\.json --only tests` después/,
+  );
 });
