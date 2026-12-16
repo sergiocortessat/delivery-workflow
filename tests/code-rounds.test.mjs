@@ -22,6 +22,10 @@ test("code_tester_entra_solo_en_la_ronda_de_la_ultima_task", () => {
     subStep(steps, 2),
     /Si después de esta task no queda ninguna de `code-developer` sin marcar, lanza `checks\.mjs run`: con `fail`, no lances al `code-tester` y la ronda falla como en el paso 2\.5/,
   );
+  assert.match(
+    read(".apm/skills/delivery-workflow/references/checks.md"),
+    /con `fail` antes del `code-tester`, el `code-tester` no se lanza y la ronda falla/,
+  );
   assert.match(subStep(steps, 2), /lanza un `code-tester` nuevo \(`--section spec,plan` sin `--round`, y sus `--task`\), y cuando devuelva, `checks\.mjs run --only tests`/);
   assert.match(subStep(steps, 2), /Si queda alguna, la ronda no lleva `code-tester`/);
   // La línea Comprobaciones: cita el comando que falló, no la salida entera.
