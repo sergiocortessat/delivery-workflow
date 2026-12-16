@@ -1298,7 +1298,8 @@ check "manage-branch --worktree=RUTA acepta una ruta que empieza por guion" "$br
 check "el worktree de la ruta con guion está en su rama" test "$(git -C "${work}/lote/-guion" rev-parse --abbrev-ref HEAD)" = 18-feat-ruta-guion
 
 
-# install-git-hooks: commit-msg y pre-commit en un repositorio desechable con la skill instalada.
+# install-git-hooks: los cuatro hooks (commit-msg, pre-commit, post-commit y post-merge) en un
+# repositorio desechable con las skills instaladas.
 # Sin la config global de git: un core.hooksPath de la persona no puede cambiar el resultado.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 installer="${skills}/commit-changes/scripts/install-git-hooks.sh"
@@ -1314,14 +1315,14 @@ hooks_installer=".claude/skills/commit-changes/scripts/install-git-hooks.sh"
 hooks_status() { .claude/skills/check-status/scripts/check-status.sh 2>/dev/null | grep '^Hooks de git:'; }
 
 check "check-status dice Hooks de git: faltan antes de instalar" test "$(hooks_status)" = "Hooks de git: faltan"
-check "install-git-hooks instala los dos hooks" bash -c "bash '$hooks_installer' && test -x .git/hooks/commit-msg && test -x .git/hooks/pre-commit"
-check "los hooks llevan la marca del paquete en la línea 2" bash -c "test \"\$(sed -n 2p .git/hooks/commit-msg)\" = '# delivery-workflow: git hook' && test \"\$(sed -n 2p .git/hooks/pre-commit)\" = '# delivery-workflow: git hook'"
-hooks_sum=$(cat .git/hooks/commit-msg .git/hooks/pre-commit | shasum)
+check "install-git-hooks instala los cuatro hooks" bash -c "bash '$hooks_installer' && test -x .git/hooks/commit-msg && test -x .git/hooks/pre-commit && test -x .git/hooks/post-commit && test -x .git/hooks/post-merge"
+check "los hooks llevan la marca del paquete en la línea 2" bash -c "for h in commit-msg pre-commit post-commit post-merge; do test \"\$(sed -n 2p .git/hooks/\$h)\" = '# delivery-workflow: git hook' || exit 1; done"
+hooks_sum=$(cat .git/hooks/commit-msg .git/hooks/pre-commit .git/hooks/post-commit .git/hooks/post-merge | shasum)
 hooks_again=$(bash "$hooks_installer")
-check "install-git-hooks otra vez no cambia nada" test "$(cat .git/hooks/commit-msg .git/hooks/pre-commit | shasum)" = "$hooks_sum"
-check "install-git-hooks otra vez dice que ya está instalado" bash -c '[[ $(grep -c "ya instalado" <<<"$1") -eq 2 ]]' _ "$hooks_again"
+check "install-git-hooks otra vez no cambia nada" test "$(cat .git/hooks/commit-msg .git/hooks/pre-commit .git/hooks/post-commit .git/hooks/post-merge | shasum)" = "$hooks_sum"
+check "install-git-hooks otra vez dice que ya está instalado" bash -c '[[ $(grep -c "ya instalado" <<<"$1") -eq 4 ]]' _ "$hooks_again"
 check "check-status dice Hooks de git: instalados después" test "$(hooks_status)" = "Hooks de git: instalados"
-check "install-git-hooks no deja temporales en la carpeta de hooks" bash -c '! ls .git/hooks | grep -v "\.sample$" | grep -qE "^(commit-msg|pre-commit)\."'
+check "install-git-hooks no deja temporales en la carpeta de hooks" bash -c '! ls .git/hooks | grep -v "\.sample$" | grep -qE "^(commit-msg|pre-commit|post-commit|post-merge)\."'
 
 # Un hook del paquete que ya no coincide con el actual: --status lo dice y la instalación lo reescribe.
 hooks_current=$(cat .git/hooks/commit-msg)
@@ -1394,6 +1395,20 @@ check "con skills en .agents/skills, commit-msg también rechaza" grep -q "^El c
 chain=$(sed -n 's/^  \(if \[ -f .*\)$/\1/p' <<<"$own_out")
 printf '#!/bin/sh\n%s\n' "$chain" >.git/hooks/pre-commit
 check "el hook propio encadenado cuenta como instalado" test "$(bash .agents/skills/commit-changes/scripts/install-git-hooks.sh --status)" = instalados
+
+# Hooks propios de post-commit y post-merge: tampoco se pisan, y sus líneas de encadenado pasan
+# lo que git les dé (post-commit) y el indicador de squash (post-merge), como commit-msg pasa el fichero.
+printf '#!/bin/sh\necho hook-propio-post\n' >.git/hooks/post-commit
+printf '#!/bin/sh\necho hook-propio-merge\n' >.git/hooks/post-merge
+chmod +x .git/hooks/post-commit .git/hooks/post-merge
+own_post_before=$(cat .git/hooks/post-commit)
+own_merge_before=$(cat .git/hooks/post-merge)
+own_out2=$(bash .agents/skills/commit-changes/scripts/install-git-hooks.sh)
+check "con un post-commit propio, no lo toca" test "$(cat .git/hooks/post-commit)" = "$own_post_before"
+check "con un post-merge propio, no lo toca" test "$(cat .git/hooks/post-merge)" = "$own_merge_before"
+check "con un post-commit propio, escribe la línea para encadenarlo" grep -q -- '--run post-commit "\$@"' <<<"$own_out2"
+check "con un post-merge propio, la línea de encadenado pasa el squash" grep -q -- '--run post-merge "\$1"' <<<"$own_out2"
+check "con hooks propios de post-commit y post-merge, el estado es otro gestor" test "$(bash .agents/skills/commit-changes/scripts/install-git-hooks.sh --status)" = "otro gestor"
 guard
 echo secreto >.env
 check "la línea de encadenado rechaza el .env" bash -c "git add -f .env && ! git commit -q -m 'chore: add env' 2>/dev/null"
@@ -1411,8 +1426,12 @@ hp_out=$(bash .claude/skills/commit-changes/scripts/install-git-hooks.sh)
 check "con core.hooksPath, el script lo dice" grep -q "core.hooksPath" <<<"$hp_out"
 check "con core.hooksPath, no escribe .git/hooks/commit-msg" test ! -e .git/hooks/commit-msg
 check "con core.hooksPath, no escribe .git/hooks/pre-commit" test ! -e .git/hooks/pre-commit
+check "con core.hooksPath, no escribe .git/hooks/post-commit" test ! -e .git/hooks/post-commit
+check "con core.hooksPath, no escribe .git/hooks/post-merge" test ! -e .git/hooks/post-merge
 check "con core.hooksPath, no crea la carpeta" test ! -e .husky
 check "con core.hooksPath, escribe la línea de commit-msg" grep -q -- '--run commit-msg "\$1"' <<<"$hp_out"
+check "con core.hooksPath, escribe la línea de post-commit" grep -q -- '--run post-commit "\$@"' <<<"$hp_out"
+check "con core.hooksPath, la línea de post-merge pasa el squash" grep -q -- '--run post-merge "\$1"' <<<"$hp_out"
 check "con core.hooksPath, el estado es otro gestor" test "$(bash .claude/skills/commit-changes/scripts/install-git-hooks.sh --status)" = "otro gestor"
 
 # Paso 7: un worktree usa los hooks de la carpeta común, y la skill de la copia principal.
@@ -1435,6 +1454,132 @@ check "sin la skill instalada, el commit pasa" git commit -q --allow-empty -m "S
 no_skill=$(git commit -q --allow-empty -m "Sin tipo otra vez." 2>&1)
 check "sin la skill instalada, avisa por stderr" grep -q "no encuentro commit-changes/scripts/check-commit.sh" <<<"$no_skill"
 mv "${hooks_repo}/.claude.off" "${hooks_repo}/.claude"
+
+# Paso 8: post-commit y post-merge reindexan la documentación del proyecto en segundo plano.
+# La skill setup-docs-rag instalada, un node doble en el PATH que anota cada llamada y un .docs-rag fingido.
+cp -R "${skills}/setup-docs-rag" "${hooks_repo}/.claude/skills/setup-docs-rag"
+cd "${hooks_repo}" || exit 1
+mkdir -p "${work}/node-bin"
+cat >"${work}/node-bin/node" <<'NODE'
+#!/usr/bin/env bash
+echo "$*" >>"$FAKE_NODE_LOG"
+exit 0
+NODE
+chmod +x "${work}/node-bin/node"
+export FAKE_NODE_LOG="${work}/node.log"
+nodebin="${work}/node-bin"
+espera_log() {
+  local archivo=$1 texto=$2 i
+  for i in $(seq 1 100); do grep -q "$texto" "$archivo" 2>/dev/null && return 0; sleep 0.1; done
+  return 1
+}
+
+# Sin RAG no hay línea RAG y ni el commit ni el merge lanzan node (Escenario 7).
+: >"$FAKE_NODE_LOG"
+check "sin .docs-rag, check-status no escribe línea RAG" bash -c "! .claude/skills/check-status/scripts/check-status.sh 2>/dev/null | grep -q '^RAG:'"
+PATH="${nodebin}:${PATH}" git commit -q --allow-empty -m "fix: commit without rag"
+git switch -q -c rag-branch
+PATH="${nodebin}:${PATH}" git commit -q --allow-empty -m "feat: branch for the merge"
+git switch -q -
+PATH="${nodebin}:${PATH}" git merge -q --no-ff rag-branch -m "Merge branch rag-branch"
+check "sin .docs-rag, el commit y el merge no lanzan node" test ! -s "$FAKE_NODE_LOG"
+
+# Con RAG del proyecto: el commit y el merge lanzan node reindex con su disparador (Escenario 8).
+mkdir -p .docs-rag
+cat >.docs-rag/inventory.json <<'INV'
+{
+  "collection": "docs_v2_hooks",
+  "updated": "hoy",
+  "packages": {
+    "project:hooks-repo": {
+      "package": "hooks-repo",
+      "ecosystem": "project",
+      "status": "indexed",
+      "chunks": 1,
+      "files": {}
+    }
+  }
+}
+INV
+check "con .docs-rag, check-status escribe línea RAG" bash -c ".claude/skills/check-status/scripts/check-status.sh 2>/dev/null | grep -q '^RAG: '"
+: >"$FAKE_NODE_LOG"
+printf '# Demo\n' >README.md
+git add README.md
+PATH="${nodebin}:${PATH}" git commit -q -m "docs: add the readme"
+check "post-commit lanza node reindex tras el commit" espera_log "$FAKE_NODE_LOG" 'reindex --trigger commit$'
+: >"$FAKE_NODE_LOG"
+git switch -q -c rag-merge-branch
+PATH="${nodebin}:${PATH}" git commit -q --allow-empty -m "feat: branch for post-merge"
+git switch -q -
+PATH="${nodebin}:${PATH}" git merge -q --no-ff rag-merge-branch -m "Merge branch rag-merge-branch"
+check "post-merge lanza node reindex tras el merge" espera_log "$FAKE_NODE_LOG" 'reindex --trigger merge$'
+
+# Montado con --no-project: no hay paquete project que vigilar, el commit no lanza node (Escenario 7).
+cat >.docs-rag/inventory.json <<'INV'
+{
+  "collection": "docs_v2_hooks",
+  "updated": "hoy",
+  "packages": {
+    "npm:react": {
+      "package": "react",
+      "ecosystem": "npm",
+      "status": "indexed",
+      "chunks": 2
+    }
+  }
+}
+INV
+: >"$FAKE_NODE_LOG"
+PATH="${nodebin}:${PATH}" git commit -q --allow-empty -m "fix: no project package"
+check "montado con --no-project, el commit no lanza node" test ! -s "$FAKE_NODE_LOG"
+
+# Con node real: el reindexado de verdad decide sin conectar con Qdrant ni con Ollama. El inventario
+# conoce el README tal cual está: nada que hacer, y esa decisión se toma antes de sondear ningún
+# servicio, esté la máquina como esté (RF-14). El commit termina normal y el log dice por qué se
+# saltó (RF-18). Los servicios apagados se prueban con dobles en tests/setup-docs-rag.test.mjs.
+digest_readme=$(printf '# Demo\n' | shasum -a 256 | cut -d' ' -f1)
+cat >.docs-rag/inventory.json <<INV
+{
+  "collection": "docs_v2_hooks",
+  "updated": "hoy",
+  "packages": {
+    "project:hooks-repo": {
+      "package": "hooks-repo",
+      "ecosystem": "project",
+      "status": "indexed",
+      "chunks": 1,
+      "files": {
+        "README.md": "$digest_readme"
+      }
+    }
+  }
+}
+INV
+cat >.docs-rag/request.json <<'REQ'
+{
+  "packages": [
+    {
+      "package": "hooks-repo",
+      "ecosystem": "project",
+      "files": [],
+      "version": "0",
+      "runtime": false
+    }
+  ]
+}
+REQ
+: >.docs-rag/reindex.log
+git commit -q --allow-empty -m "fix: commit with nothing to do"
+git commit -q --allow-empty -m "fix: another commit with nothing to do"
+check "con nada pendiente, los dos commits terminan normal" test "$(git log --oneline | grep -c 'nothing to do')" -eq 2
+check "el log dice que no había nada que reindexar" espera_log ".docs-rag/reindex.log" "saltado: sin cambios"
+check "el reindexado no deja nada nuevo en git status" bash -c '! git status --porcelain | grep -q "\.docs-rag"'
+
+# El inventario roto: la línea RAG lo dice, sin sondear nada (determinista con o sin servicios).
+printf '{roto' >.docs-rag/inventory.json
+check "con el inventario roto, la línea RAG lo dice" bash -c ".claude/skills/check-status/scripts/check-status.sh 2>/dev/null | grep -q '^RAG: no se pudo comprobar'"
+sleep 1
+
 cd "$package" || exit 1
 unset GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM
 
