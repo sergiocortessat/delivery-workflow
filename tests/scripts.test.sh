@@ -291,6 +291,51 @@ check "check-status dice la cuenta del token" grep -q "^GitHub CLI: cuenta ada" 
 check "check-status informa de Node" grep -q "^Node:" <<<"$status"
 check "check-status informa de la pull request" grep -q "^Pull request: #9 CHANGES_REQUESTED issue #1" <<<"$status"
 
+# check-status: constitución y documentación de dependencias.
+const_line() { "${skills}/check-status/scripts/check-status.sh" --gates | grep "^Constitución:"; }
+docs_line() { "${skills}/check-status/scripts/check-status.sh" --gates | grep "^Documentación:"; }
+check "check-status dice constitución ausente sin ficheros" test "$(const_line)" = "Constitución: ausente (falta docs/CONSTITUTION.md; falta AGENTS.md)."
+check "check-status dice documentación al día sin dependencias" test "$(docs_line)" = "Documentación: al día."
+guard
+mkdir -p docs
+printf '# Constitución\n' > docs/CONSTITUTION.md
+printf '<!-- delivery-workflow:context7 -->\n## Context7\n\n- react\n\n<!-- /delivery-workflow:context7 -->\n' > AGENTS.md
+check "check-status con AGENTS solo de bloque Context7 dice constitución ausente" test "$(const_line)" = "Constitución: ausente (AGENTS.md solo tiene el bloque de Context7)."
+printf '# Reglas del proyecto\n\nTexto.\n' > AGENTS.md
+check "check-status dice constitución hecha con docs/CONSTITUTION.md y AGENTS.md" test "$(const_line)" = "Constitución: hecha"
+check "check-status no necesita CLAUDE.md para la constitución" test ! -e CLAUDE.md
+printf '# Reglas del proyecto\n\nTexto.\n\n<!-- delivery-workflow:context7 -->\n## Context7\n\n- react\n\n<!-- /delivery-workflow:context7 -->\n' > AGENTS.md
+printf '{"dependencies":{"react":"^19.0.0","vite":"^5.0.0"}}' > package.json
+check "check-status documentación desfasada nombra las faltantes de Context7" test "$(GIT_WORKFLOW_TOOL=opencode docs_line)" = "Documentación: desfasada. Context7: faltan vite."
+printf '{"dependencies":{"react":"^19.0.0"}}' > package.json
+check "check-status documentación al día con las dependencias en Context7" test "$(GIT_WORKFLOW_TOOL=opencode docs_line)" = "Documentación: al día."
+# El bloque en CLAUDE.md también cuenta; CLAUDE.md no satisface la constitución.
+printf '# Reglas del proyecto\n\nTexto.\n' > AGENTS.md
+printf '<!-- delivery-workflow:context7 -->\n## Context7\n\n- react\n\n<!-- /delivery-workflow:context7 -->\n' > CLAUDE.md
+check "check-status lee el bloque Context7 de CLAUDE.md" test "$(GIT_WORKFLOW_TOOL=opencode docs_line)" = "Documentación: al día."
+printf '<!-- delivery-workflow:context7 -->\n## Context7\n\n- react\n\n<!-- /delivery-workflow:context7 -->\n' > AGENTS.md
+check "check-status no usa CLAUDE.md para la constitución" test "$(const_line)" = "Constitución: ausente (AGENTS.md solo tiene el bloque de Context7)."
+printf '# Reglas del proyecto\n\nTexto.\n\n<!-- delivery-workflow:context7 -->\n## Context7\n\n- react\n- vite\n\n<!-- /delivery-workflow:context7 -->\n' > AGENTS.md
+# Sin docs-rag registrado, el inventario RAG no se mira.
+printf '{"dependencies":{"react":"^19.0.0","vite":"^5.0.0"}}' > package.json
+mkdir -p .docs-rag
+printf '{"packages":{"npm:react":{"package":"react","version":"1.0.0","status":"indexed"}}}' > .docs-rag/inventory.json
+check "check-status ignora el inventario RAG si docs-rag no está registrado" test "$(GIT_WORKFLOW_TOOL=opencode docs_line)" = "Documentación: al día."
+# Registrado en la herramienta activa: separa faltantes y desfasadas por fuente.
+printf '{"mcp":{"docs-rag":{"type":"local","command":["uv"]}}}' > opencode.json
+check "check-status con docs-rag registrado separa Context7 y RAG" test "$(GIT_WORKFLOW_TOOL=opencode docs_line)" = "Documentación: desfasada. RAG: faltan vite; desfasadas react (proyecto 19.0.0, inventario 1.0.0)."
+check "check-status no cuenta docs-rag de otra herramienta" test "$(GIT_WORKFLOW_TOOL=claude docs_line)" = "Documentación: al día."
+printf '{"packages":{"npm:react":{"package":"react","version":"19.0.0","status":"indexed"},"npm:vite":{"package":"vite","version":"5.0.0","status":"indexed"}}}' > .docs-rag/inventory.json
+check "check-status documentación al día con RAG registrado al día" test "$(GIT_WORKFLOW_TOOL=opencode docs_line)" = "Documentación: al día."
+printf '{"dependencies":{"react":"^19.0.0","vite":"^5.0.0","vue":"^3.0.0"}}' > package.json
+check "check-status con faltantes en Context7 y RAG" test "$(GIT_WORKFLOW_TOOL=opencode docs_line)" = "Documentación: desfasada. Context7: faltan vue. RAG: faltan vue."
+# Sin bloque Context7, las dependencias directas faltan en Context7.
+rm CLAUDE.md
+printf '# Reglas del proyecto\n\nTexto.\n' > AGENTS.md
+check "check-status sin bloque Context7 dice que faltan todas" test "$(GIT_WORKFLOW_TOOL=opencode docs_line)" = "Documentación: desfasada. Context7: faltan react, vite, vue. RAG: faltan vue."
+guard
+rm -rf docs AGENTS.md CLAUDE.md package.json opencode.json .docs-rag
+
 # check-status: distingue la red bloqueada del token rechazado.
 for rejected in 'gh: Bad credentials (HTTP 401)' 'HTTP 401: Bad credentials (https://api.github.com/user)'; do
   status=$(FAKE_GH_USER_ERROR="$rejected" "${skills}/check-status/scripts/check-status.sh")

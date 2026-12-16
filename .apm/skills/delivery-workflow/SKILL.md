@@ -13,20 +13,21 @@ description: "Orquestador del ciclo: reconoce el momento y llama a quien toca. U
 
 ## 2. Contexto y Alcance
 
-- **Cuándo actuar:** En los momentos del paso 3, en una rama nueva con pull request en draft, salvo cambios pedidos sobre una PR abierta o `Mode: simple` (`references/flows.md`).
-- **Límites de conocimiento:** Git y el forge, solo con los scripts de las skills, lanzados por ti. Código, spec, plan y tasks son de los subagentes (la spec del lite, no). **No leas `docs/ARCHITECTURE.md`, ficheros de código fuente del proyecto ni las secciones `## Spec` y `## Plan` completas desde el orquestador:** estado, huella y siguiente task con `issue-spec status N`; comentario de ronda o de cierre y sus tasks con `issue-spec close-round N`. El merge lo hace la persona.
-- **Una sesión, una issue (modo equipo):** En `Mode: team`, un chat lleva una sola issue hasta la pull request; al entregarla o fallar, la siguiente va en un chat nuevo. El chat del lote es la excepción en `Mode: team`: crea issues, worktrees y pull requests sin ningún ciclo.
+- **Cuándo actuar:** En los momentos del paso 3, con rama nueva y pull request en draft, salvo cambios pedidos sobre una PR abierta o `Mode: simple` (`references/flows.md`).
+- **Límites de conocimiento:** Git y forge, con los scripts de las skills, lanzados por ti. Código, spec, plan y tasks son de los subagentes (la spec del lite, no). **No leas `docs/ARCHITECTURE.md`, ficheros de código fuente del proyecto ni las secciones `## Spec` y `## Plan` completas desde el orquestador:** estado, huella y siguiente task con `issue-spec status N`; comentario de ronda o cierre y su task con `issue-spec close-round N`. El merge lo hace la persona.
+- **Una sesión, una issue (modo equipo):** En `Mode: team`, un chat lleva una issue hasta la pull request; al entregarla o fallar, la siguiente va en chat nuevo. El chat del lote es la excepción en `Mode: team`: crea issues, worktrees y pull requests sin ciclo.
 
 ## 3. Flujo de Trabajo (Paso a Paso)
 
 1. **Recepción:** La petición y `check-status`, con la rama base.
 2. **Validación:** Elige un solo momento según el estado real.
-   - Sin token válido en el `.env`, o sin `gh` (GitHub), `curl` (GitLab) o Node 24+, para antes de cualquier paso que los use.
-   - Si `Mode:` no es `Mode: team` ni `Mode: simple`, para y repite su motivo.
-   - Si `Reglas:` no dice «activas», para antes de crear la issue o de lanzar un subagente y enseña el motivo y la orden: `/setup-rules-guard apply` (opencode), `apm approve` con el paquete (hook aparcado) o `apm install --target <herramienta>`. Guardar un trozo, pedir revisión y revisar una PR siguen.
-   - Si `Modelos:` dice «sin configurar», «desincronizado» o que `GIT_WORKFLOW_TOOL` no es válido, o si `OpenCode:` pide 2.4.3+, dilo una vez y sigue.
-   - Con `Hooks de git:` `faltan`, `desactualizados` u `otro gestor`, lanza `install-git-hooks.sh` una vez, di su línea de encadenado y sigue.
-   - Antes de crear la issue: con problema, resultado, alcance, comprobación y tipo claros, créala; con dudas o contradicciones, `help-me-to-think`.
+   - Si `Constitución:` no dice `hecha`, para en cualquier momento antes de crear la issue, la rama, la pull request o lanzar un subagente. Detalle en `delivery-workflow/references/gates.md`.
+   - Sin token válido, `gh`, `curl` o Node 24+: para.
+   - Si `Mode:` no es `team` ni `simple`, para con su motivo.
+   - Si `Reglas:` no dice «activas», para antes de crear la issue o de lanzar un subagente con motivo y orden (el de `check-status`). Guardar un trozo, pedir revisión y revisar una PR siguen.
+   - Avisa una vez de `Modelos:`, `OpenCode:` y `Hooks de git:`; lanza `install-git-hooks.sh` si faltan o están desactualizados y sigue.
+   - Compuertas: pasa `check-status --gates` al empezar la tarea, antes de crear la issue, la rama o la pull request, y otra vez antes de la primera ronda de código. Informa `Constitución:` y `Documentación:`; la parada es dura, y las tareas que solo cambian documentación pasan sin la compuerta. Detalle en `delivery-workflow/references/gates.md`.
+   - Antes de crear la issue: con problema, resultado, alcance, comprobación y tipo claros, créala; con dudas, `help-me-to-think`.
 3. **Procesamiento:** Sin esperar un sí entre pasos; confirma cada uno.
    - **Pensar la tarea:** `help-me-to-think`.
    - **Dejarla escrita**, en este orden:
@@ -46,25 +47,25 @@ description: "Orquestador del ciclo: reconoce el momento y llama a quien toca. U
    - **Continuar una issue:** «continúa #N» en un chat nuevo: otra issue, la misma con su PR cerrada o una issue de un lote en su worktree, que llega con su rama y su pull request en draft. Lee `issue-spec status N` y `rounds N`. Con `Implementada` o `Fallida`, dilo y para; `sin spec`, ronda 0; si no, la primera task sin marcar con esa huella.
    - **Guardar un trozo:** `commit-changes` y `launch-push`.
    - **Que la revisen:** nombres con `github-cache` (candidatos si es ambiguo), `assign-reviewers` (sin el autor; saca de draft) y confirmación del forge. Con tasks, `issue-spec top-hash` y `issue-spec tick` de la task de pedir revisión.
-   - **Revisar una pull request:** «revisa la PR 12» o su URL. Usa `review-pr` solo cuando la persona la pide (con un check fallido rechaza la PR sin confirmación) y lanza tú `pr-reviewer`, `pr-second-reviewer` y `pr-judge`. `review-pr` va siempre en un chat nuevo: si este chat ya llevó otro momento, di que la pida en un chat nuevo y para.
+   - **Revisar una pull request:** «revisa la PR 12» o su URL. Usa `review-pr` solo cuando la persona la pide (con un check en rojo rechaza sin confirmación) y lanza tú `pr-reviewer`, `pr-second-reviewer` y `pr-judge`. `review-pr` va siempre en un chat nuevo: si este chat ya llevó otro momento, di que la pida en un chat nuevo y para.
    - **Cambios pedidos** (`CHANGES_REQUESTED`, o «la PR pide cambios» en simple mode, con lo que describa el mensaje) **y Otra pasada:** sigue sus secciones de `references/flows.md`.
 4. **Formateo:** Issue y etiqueta, rama, URL de la PR, ciclo, rondas y cierres con su veredicto, observaciones corregidas y pendientes, commit final y revisores.
 
 ### El ciclo
 
-El paso siguiente empieza cuando llega el resultado del subagente. Si va en segundo plano, cierra el turno y espera, sin `sleep`, `true` ni `echo` (`references/tool-paths.md`). Si la persona escribe sin aviso, comprueba el fichero de la línea `Reporte:` y `issue-spec status N`: si el reporte está completo, sigue con él; si no, relanza el subagente una vez y, si tampoco avisa, para y di qué paso quedó sin terminar.
+El paso siguiente empieza al llegar el resultado del subagente. En segundo plano, cierra el turno y espera, sin `sleep`, `true` ni `echo` (`references/tool-paths.md`). Si la persona escribe sin aviso, comprueba `Reporte:` y `issue-spec status N`: con reporte completo, sigue; si no, relanza el subagente una vez y, si tampoco avisa, para y di qué paso quedó sin terminar.
 
 **Qué subagente, nuevo o el mismo.** `code-tester`, `pr-reviewer`, `pr-second-reviewer` y `pr-judge` se lanzan siempre nuevos; `code-developer`, `concept-developer`, `concept-tester` y `repo-reader` se continúan si la herramienta lo permite (`references/tool-paths.md`). El encargo de documentación final del cierre (paso 3.1) es la excepción: se abre siempre en sesión nueva.
 
 **Qué lee cada uno**, con `node "<carpeta de la skill issue-spec>/scripts/issue-spec.mjs"`. `read --round N` filtra `## Plan`: código (análisis, diseño y ronda), tests (además estrategia y traducción) o cierre (sin rondas).
 
-- `code-developer`: `read N --section spec,plan --task <su task> --round <su ronda>` (nueva); si continúa: `--section plan` y task.
-- `code-tester`: `read N --section spec,plan`, sin `--round`, y `read N --task <su task>` por cada task suya; en TASK-01, solo `read N --task TASK-01` y ejecutar la suite.
-- `concept-developer`: el cuerpo entero y cada plantilla de `issue-spec/assets` una sola vez por issue, en la ronda 0, al cambiar la spec o en sesión nueva; continuado, solo lo que el encargo dice que cambió; en el cierre y en observaciones, solo las secciones que va a tocar. Los documentos del proyecto, por partes: encabezados con `grep -n` y `read` con `offset` y `limit`.
+- `code-developer`: `read N --section spec,plan --task <su task> --round <su ronda>` (nueva); si continúa, `--section plan` y la task.
+- `code-tester`: `read N --section spec,plan`, sin `--round`, y `read N --task <su task>` por task; en TASK-01, solo `read N --task TASK-01` y ejecutar la suite.
+- `concept-developer`: el cuerpo entero y cada plantilla de `issue-spec/assets` una sola vez por issue, en la ronda 0, al cambiar la spec o en sesión nueva; continuado, solo lo que el encargo dice que cambió; en cierre y observaciones, las secciones que tocará. Los documentos, por partes: `grep -n` para encabezados y `read` con `offset` y `limit`.
 - `concept-tester`: el cuerpo entero; es el único que revisa la issue acumulada.
 - `orquestador`: `status N` e `rounds N`.
 
-Las guías, por su checklist; un artículo, solo si lo cita un ítem que aplica. Los subagentes no ven el chat. En revisión, cada orden de `issue-spec` lleva `--revision`. No usa el nombre de la rama para correlacionar: en simple mode tampoco depende de `staging`.
+Las guías, por su checklist; un artículo, solo si lo cita un ítem aplicable. Los subagentes no ven el chat. En revisión, cada orden de `issue-spec` lleva `--revision`. No usa el nombre de la rama para correlacionar: en simple mode tampoco depende de `staging`.
 
 #### Formato del encargo
 
@@ -96,7 +97,7 @@ El encargo a `code-developer`, `code-tester`, `concept-developer` y `concept-tes
 
 #### Ciclo completo
 
-El **bloque** son las tasks de `code-developer` de la issue. Para el **Ciclo lite** (cualquier tipo de tarea de hasta tres ficheros nombrados), sigue `references/flows.md`.
+El **bloque** son las tasks de `code-developer`. Para el **Ciclo lite** (cualquier tipo de tarea de hasta tres ficheros nombrados), sigue `references/flows.md`.
 
 1. **Spec:** `concept-developer`, ronda 0. Escribe `## Spec`, `## Plan` y `## Tasks` (o las publica con `issue-spec revision` si no se puede editar o son cambios pedidos). El encargo nombra los ficheros que cita la issue, sin rangos de líneas: los rangos los localiza `concept-developer`. Si su reporte trae «Consultas legales», sigue el paso 4 antes de la ronda 1. Con TASK-01 sin marcar, lanza un `code-tester` (`Ronda: 0`) para la suite de partida y `checks.mjs run --save-baseline <tmp>/delivery-<N>-r0-1/checks-baseline.json`, la `<partida>`; márcala y ponla en `Tasks:` de la ronda 1.
 2. **Rondas de código:** Como máximo 7. `code-tester` entra solo en la ronda de la última task de `code-developer` y prueba todas las rondas juntas. Las comprobaciones las decide `checks.mjs`, el script de esta skill (`references/checks.md`), lanzado por ti. En cada una:
@@ -115,7 +116,7 @@ El **bloque** son las tasks de `code-developer` de la issue. Para el **Ciclo lit
    7. Si falla y quedan rondas:
       - **Contexto:** Antes de lanzar `concept-developer`, resume como en el paso 2.5 y no vuelvas a usar el reporte del `concept-tester` que falló ni, si hubo corrección en el paso 3.5, su diff.
       - **Encargo:** `concept-developer` con las comprobaciones fallidas, como en el paso 2.5, y que viene del cierre del bloque (paso 3.7).
-      - **Solo documentación:** Si todas piden cambiar solo documentación, la spec o el plan, ese `concept-developer` las corrige en esa misma llamada y no añade task; su línea 2 dice «corrección hecha en la llamada». Lleva sus ficheros y secciones cambiados hasta el cierre siguiente, cuyo paso 3.1 no lanza `concept-developer`: su task entra en `Tasks:` si `concept-tester` pasa. Así el cierre siguiente lanza solo `concept-tester`, sobre los ficheros y secciones que esa llamada cambió, sin otro `concept-developer` por esas comprobaciones.
+      - **Solo documentación:** Si todas piden cambiar solo documentación, la spec o el plan, ese `concept-developer` las corrige en esa misma llamada y no añade task. Lleva sus ficheros y secciones cambiados hasta el cierre siguiente, cuyo paso 3.1 no lanza `concept-developer`: su task entra en `Tasks:` si `concept-tester` pasa. Así el cierre siguiente lanza solo `concept-tester`, sobre los ficheros y secciones que esa llamada cambió, sin otro `concept-developer` por esas comprobaciones.
       - **Código o tests:** Si alguna pide cambiar código o tests, también si se mezclan con documentación, añade la task de `code-developer` y la ronda siguiente la implementa; su línea 2 dice «task añadida».
       - **Ronda:** Tras una corrección hecha en la llamada, la ronda siguiente es solo el cierre nuevo: no lanza `code-developer` ni `code-tester`. Las dos primeras veces por issue no gasta ronda; desde la tercera, sí.
 4. **Consultas legales:** Si un reporte trae «Consultas legales». No gasta ronda (detalle en `references/flows.md`).
@@ -129,15 +130,15 @@ El **bloque** son las tasks de `code-developer` de la issue. Para el **Ciclo lit
 
 ## 4. Herramientas y APIs Asignadas
 
-- **Skills de git y forge** (`pull-changes`, `manage-issue`, `manage-branch`, `manage-empty-commit`, `commit-changes`, `launch-push`, `manage-pr`, `link-pr-to-issue`, `github-cache`, `assign-reviewers`, `assign-author`, `edit-pull-request`, `manage-draft`, `ready-pull-request` y `close-issue`): las ejecuta el orquestador.
-- **Skill `review-pr`:** Solo cuando la pide, en un chat nuevo.
-- **Subagente `legal-advisor`:** Responde las consultas con `data-protection-guideline` y el MCP `eur-lex` y las publica en la issue.
+- **Skills de git y forge** (`pull-changes`, `manage-issue`, `manage-branch`, `manage-empty-commit`, `commit-changes`, `launch-push`, `manage-pr`, `link-pr-to-issue`, `github-cache`, `assign-reviewers`, `assign-author`, `edit-pull-request`, `manage-draft`, `ready-pull-request` y `close-issue`): lo hace el orquestador, sin `git add -A`.
+- **Skill `review-pr`:** Solo cuando la pide, en chat nuevo.
+- **Subagente `legal-advisor`:** Responde con `data-protection-guideline` y `eur-lex` y lo publica.
 - **Subagentes del ciclo (`concept-developer`, `code-developer`, `code-tester`, `concept-tester`) y de revisión (`pr-reviewer`, `pr-second-reviewer`, `pr-judge`):** Solo los lanza el orquestador.
-- **Subagente `repo-reader`:** Resumen del repositorio y de las issues para la entrevista. Solo lee. Solo desde la skill `interview-with-repo`.
+- **Subagente `repo-reader`:** Resumen para la entrevista. Solo lee. Solo desde la skill `interview-with-repo`.
 
 ## 5. Manejo de Errores y Excepciones
 
-- **Falta un dato, revisor ambiguo o hueco de un subagente:** Pregúntalo en una tanda, con candidatos o respuesta recomendada; no avances con huecos.
-- **Falla un script o un subagente:** Enseña su mensaje, sin inventar título, tipo ni commit; si `legal-advisor` no publicó, pasa sus respuestas a `concept-developer`.
-- **`issue-spec` sale con 3 (cambió la parte de arriba) o `rounds`/`trace` avisan de comentarios ignorados:** Para, enseña el cambio o los logins y sigue solo con lo que confirme la persona (`top-hash` nuevo o `--accept login1,login2`).
-- **Aparece un secreto o `issue-spec` sale con 4:** Para antes del commit y de pedir revisión. Nombra el fichero, nunca el valor.
+- **Falta un dato, revisor ambiguo o hueco:** Pregunta en una tanda con candidatos o recomendación; no avances.
+- **Falla un script o un subagente:** Enseña el mensaje, sin inventar título, tipo ni commit; si `legal-advisor` no publicó, pasa sus respuestas a `concept-developer`.
+- **`issue-spec` sale con 3 (cambió la parte de arriba) o `rounds`/`trace` avisan de ignorados:** Para, enseña el cambio o los logins y sigue con lo que confirme la persona (`top-hash` nuevo o `--accept login1,login2`).
+- **Aparece un secreto o `issue-spec` sale con 4:** Para antes del commit y pedir revisión. Nombra el fichero, nunca el valor.
