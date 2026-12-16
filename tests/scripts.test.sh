@@ -1506,6 +1506,7 @@ check "con .docs-rag, check-status escribe línea RAG" bash -c ".claude/skills/c
 printf '# Demo\n' >README.md
 git add README.md
 PATH="${nodebin}:${PATH}" git commit -q -m "docs: add the readme"
+check "los hooks descartan la salida de node, que ya anota reindex en el log" bash -c "grep -q 'reindex --trigger commit </dev/null >/dev/null 2>&1 &' .git/hooks/post-commit && grep -q 'reindex --trigger merge </dev/null >/dev/null 2>&1 &' .git/hooks/post-merge"
 check "post-commit lanza node reindex tras el commit" espera_log "$FAKE_NODE_LOG" 'reindex --trigger commit$'
 : >"$FAKE_NODE_LOG"
 git switch -q -c rag-merge-branch

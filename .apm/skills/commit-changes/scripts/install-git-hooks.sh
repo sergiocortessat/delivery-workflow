@@ -118,8 +118,8 @@ for base in "\$root" "\$main"; do
 done
 [ -n "\$script" ] || exit 0
 
-# Segundo plano: sin heredar la terminal del ${trigger}, la entrada cerrada y las salidas al log.
-nohup node "\$script" reindex --trigger ${trigger} </dev/null >>"\$root/.docs-rag/reindex.log" 2>&1 &
+# Segundo plano: sin heredar la terminal del ${trigger}, la entrada cerrada y las salidas descartadas: reindex escribe su línea en el log.
+nohup node "\$script" reindex --trigger ${trigger} </dev/null >/dev/null 2>&1 &
 exit 0
 HOOK
       ;;
