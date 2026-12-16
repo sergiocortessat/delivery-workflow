@@ -3,7 +3,7 @@
 // El script escribe JSON y nunca pregunta: la skill habla con la persona.
 import { execFile as execFileCb, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, renameSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, renameSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -21,6 +21,10 @@ export class SetupDocsRagError extends Error {
 export const RAG_DIR = ".docs-rag";
 export const INVENTORY_FILE = "inventory.json";
 export const REQUEST_FILE = "request.json";
+// Lo que deja cada reindexado: una línea por ejecución, el resumen de la última y el candado de turno.
+export const REINDEX_LOG_FILE = "reindex.log";
+export const REINDEX_STATE_FILE = "reindex.state";
+const REINDEX_LOCK_FILE = "reindex.lock";
 // El formato anterior (claves en español). El indexador lo migra; aquí solo se detecta.
 export const LEGACY_INVENTORY_FILE = "inventario.json";
 // Las funciones de registro y borrado de servidores devuelven el resultado en español.
@@ -266,13 +270,28 @@ export function findManifests(root) {
 
 // --- Documentación del propio proyecto ---
 
-// README.md en la raíz y los .md, .mdx y .rst de docs/ a cualquier profundidad. Fuera: .env*, lo que
-// deja apm install (carpetas ocultas y apm_modules/), .docs-rag/, AGENTS.md, CLAUDE.md y lo que pase
-// de 512 KB.
+// Todos los .md, .mdx y .rst que git conoce, a cualquier profundidad: el README de la raíz, los de las
+// subcarpetas, docs/, CONTRIBUTING, GLOSSARY y las ADR, estén donde estén. Fuera: lo que dice
+// projectDocExcluded y lo que pasa de 512 KB.
 export const MAX_DOC_BYTES = 512 * 1024;
 const DOC_EXTS = new Set([".md", ".mdx", ".rst"]);
-const RULE_FILES = new Set(["AGENTS.md", "CLAUDE.md"]);
-const DOC_GLOBS = [":(glob)README.md", ":(glob)docs/**/*.md", ":(glob)docs/**/*.mdx", ":(glob)docs/**/*.rst"];
+const DOC_GLOBS = [":(glob)**/*.md", ":(glob)**/*.mdx", ":(glob)**/*.rst"];
+
+// Exclusiones por nombre y por carpeta, en un solo sitio. Por nombre: AGENTS.md, CLAUDE.md, CHANGELOG,
+// CHANGES y HISTORY con cualquier extensión, LICENSE y NOTICE, y .env*. Por carpeta: las ocultas,
+// node_modules/, apm_modules/ y las de tests y datos de prueba, a cualquier nivel. Un fichero en una
+// carpeta excluida no entra aunque su nombre sea válido, y uno con nombre excluido no entra aunque su
+// carpeta sea válida.
+const DOC_SKIP_DIRS = new Set(["node_modules", "apm_modules", "test", "tests", "fixtures", "__snapshots__"]);
+const DOC_SKIP_NAMES = /^(?:AGENTS|CLAUDE)\.md$|^(?:CHANGELOG|CHANGES|HISTORY|LICENSE|NOTICE)(?:\..+)?$|^\.env/i;
+const docDirExcluded = (name) => name.startsWith(".") || DOC_SKIP_DIRS.has(name);
+
+// true si el camino queda fuera de la lista: por el nombre del fichero o por alguna carpeta del recorrido.
+function projectDocExcluded(rel) {
+  const parts = rel.split("/");
+  if (DOC_SKIP_NAMES.test(parts.pop())) return true;
+  return parts.some(docDirExcluded);
+}
 
 // Rutas (relativas a la raíz) de los ficheros de documentación que git conoce, a cualquier profundidad
 // y sin lo que .gitignore ignora. Devuelve null si la raíz no es un repositorio git o git no está.
@@ -290,23 +309,21 @@ function gitProjectDocs(root) {
   return out.split("\0").filter(Boolean);
 }
 
-// Sin git: el mismo recorrido por carpetas que findManifests, que ya salta las ocultas y las de
-// dependencias o build.
-function walkProjectDocs(root) {
-  const files = [];
-  for (const dir of projectDirs(root)) {
-    if (dir === "") {
-      if (existsSync(join(root, "README.md"))) files.push("README.md");
-      continue;
-    }
-    if (dir !== "docs" && !dir.startsWith("docs/")) continue;
-    let entries = [];
-    try {
-      entries = readdirSync(join(root, dir), { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const e of entries) if (e.isFile() && DOC_EXTS.has(extname(e.name))) files.push(`${dir}/${e.name}`);
+// Sin git: el mismo recorrido por carpetas que findManifests (readdirSync, carpeta a carpeta), a
+// cualquier profundidad y bajando solo por carpetas válidas, con las mismas exclusiones de nombre y
+// de carpeta: da la misma lista que git.
+function walkProjectDocs(root, dir = "", files = []) {
+  let entries = [];
+  try {
+    entries = readdirSync(join(root, dir), { withFileTypes: true });
+  } catch {
+    return files;
+  }
+  for (const e of entries.sort((x, y) => x.name.localeCompare(y.name))) {
+    const rel = dir ? `${dir}/${e.name}` : e.name;
+    if (e.isDirectory()) {
+      if (!docDirExcluded(e.name)) walkProjectDocs(root, rel, files);
+    } else if (e.isFile() && DOC_EXTS.has(extname(e.name)) && !projectDocExcluded(rel)) files.push(rel);
   }
   return files;
 }
@@ -316,8 +333,7 @@ export function projectDocFiles(root) {
   const rels = fromGit ?? walkProjectDocs(root);
   const files = [];
   for (const rel of new Set(rels)) {
-    const name = rel.split("/").pop();
-    if (RULE_FILES.has(name) || /^\.env/.test(name)) continue;
+    if (projectDocExcluded(rel)) continue;
     let size;
     try {
       size = statSync(join(root, rel)).size;
@@ -910,10 +926,27 @@ export async function checkRequirements(run = tryRun) {
   };
 }
 
+// Sonda de servicios, sin arrancar nada: Qdrant responde en readyz y Ollama lista. Acepta dobles,
+// como checkRequirements: `run` para la llamada a Ollama y `fetchImpl` para la HTTP.
+export async function probeServices(run = tryRun, fetchImpl = fetch) {
+  let qdrantOk = false;
+  try {
+    const res = await fetchImpl(`${QDRANT_URL}/readyz`, { signal: AbortSignal.timeout(5000) });
+    qdrantOk = res.ok;
+  } catch {
+    /* sin respuesta */
+  }
+  const ollama = await run("ollama", ["list"]);
+  return {
+    qdrant: { ok: qdrantOk, detail: qdrantOk ? `Qdrant responde en ${QDRANT_URL}.` : `Qdrant no responde en ${QDRANT_URL}.` },
+    ollama: { ok: ollama.ok, detail: ollama.ok ? "Ollama responde." : ollama.missing ? "Ollama no está instalado." : "Ollama no responde." },
+  };
+}
+
 // Resumen del paquete del proyecto: los ficheros que se indexarían y, con índice, los indexados y los
 // que cambiaron desde entonces, comparando los hashes por fichero del inventario con el disco. Sin
 // ficheros válidos ni resto en el inventario, la clave no aparece.
-function projectSummary(root, docFiles, inv) {
+export function projectSummary(root, docFiles, inv) {
   const entry = inv ? Object.values(inv.packages ?? {}).find((p) => p?.ecosystem === "project" && p.status === "indexed") : null;
   if (!docFiles.length && !entry) return null;
   const indexed = entry ? Object.entries(entry.files ?? {}) : [];
@@ -925,11 +958,27 @@ function projectSummary(root, docFiles, inv) {
   return { files: docFiles.length, indexed: indexed.length, changed };
 }
 
+// Último reindexado automático, si lo hubo: lo escribe `reindex` en .docs-rag/reindex.state y detect
+// lo enseña en index.project (cuándo, qué lo disparó y, si se saltó, por qué).
+function readReindexState(root) {
+  const text = readText(join(root, RAG_DIR, REINDEX_STATE_FILE));
+  if (text === null) return null;
+  try {
+    const state = JSON.parse(text);
+    if (!state || typeof state !== "object") return null;
+    return { when: state.when, trigger: state.trigger, outcome: state.outcome, ...(state.files ? { files: state.files } : {}), ...(state.reason ? { reason: state.reason } : {}) };
+  } catch {
+    return null;
+  }
+}
+
 export function indexState(root) {
   const docFiles = projectDocFiles(root);
   const withProject = (state, inv = null) => {
     const project = projectSummary(root, docFiles, inv);
-    return project ? { ...state, project } : state;
+    if (!project) return state;
+    const reindex = readReindexState(root);
+    return { ...state, project: reindex ? { ...project, reindex } : project };
   };
   const text = readText(join(root, RAG_DIR, INVENTORY_FILE));
   if (text === null) {
@@ -1037,21 +1086,23 @@ export function buildRequest(inventory, { libs = [], withRuntimes = true, withPr
 // --- Órdenes ---
 
 export const USAGE = [
-  "Uso: setup-docs-rag.mjs <detect|apply|reset> [opciones]",
+  "Uso: setup-docs-rag.mjs <detect|apply|reset|reindex> [opciones]",
   "  detect        Inventario (dependencias con versión, runtimes, documentos del proyecto, descartes), requisitos, índice y registro de docs-rag en la config del proyecto (JSON).",
   "  apply         Arranca Qdrant, descarga el modelo, instala el MCP en .docs-rag/, indexa lo que haya cambiado, registra docs-rag en la config del proyecto y escribe el bloque de precedencia.",
   "  reset         Quita el MCP docs-rag de la config del proyecto y retira el bloque de precedencia. Con --drop-index borra también la colección y .docs-rag/.",
-  "Opciones: --libs a,b,c  --no-runtimes  --no-project  --target opencode|cursor|claude|codex  --drop-index  --root RUTA",
+  "  reindex       Reindexa solo los documentos del proyecto que cambiaron (la misma lista que detect): sin arrancar servicios y sin escribir nada fuera de .docs-rag/. Si no hay nada que hacer, sale con 0.",
+  "Opciones: --libs a,b,c  --no-runtimes  --no-project  --trigger MOTIVO (reindex)  --target opencode|cursor|claude|codex  --drop-index  --root RUTA",
 ].join("\n");
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
-  const opts = { command, root: null, target: null, libs: [], withRuntimes: true, withProject: true, dropIndex: false };
+  const opts = { command, root: null, target: null, libs: [], trigger: "manual", withRuntimes: true, withProject: true, dropIndex: false };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === "--root") opts.root = rest[++i];
     else if (a === "--target") opts.target = rest[++i];
     else if (a === "--libs") opts.libs = [...new Set([...opts.libs, ...parseLibs(rest[++i])])];
+    else if (a === "--trigger") opts.trigger = rest[++i];
     else if (a === "--no-runtimes") opts.withRuntimes = false;
     else if (a === "--no-project") opts.withProject = false;
     else if (a === "--drop-index") opts.dropIndex = true;
@@ -1224,10 +1275,120 @@ export async function reset({ root, tools, dropIndex }) {
   return { tools: results, index };
 }
 
+// --- Reindexado automático ---
+
+// El candado lleva el PID del proceso que lo escribió: si ese proceso ya no existe, el candado es
+// huérfano y no bloquea, se quita y se sigue.
+function lockAlive(path) {
+  const pid = Number(String(readText(path) ?? "").trim());
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+
+// Una línea por ejecución en .docs-rag/reindex.log (cuándo, qué lo disparó y cuántos ficheros
+// reindexó o por qué se saltó) y el resumen de la última en .docs-rag/reindex.state, que detect
+// enseña en index.project.
+function recordReindex(ragDir, { trigger, outcome, files = null, reason = null }) {
+  const when = new Date().toISOString();
+  const detail = outcome === "reindexed"
+    ? `reindexados ${files.added + files.changed} (añadidos ${files.added}, cambiados ${files.changed}, borrados ${files.deleted})`
+    : `${outcome === "skipped" ? "saltado" : "fallido"}: ${reason}`;
+  appendFileSync(join(ragDir, REINDEX_LOG_FILE), `${when} ${trigger} ${detail}\n`);
+  const state = { when, trigger, outcome, ...(outcome === "reindexed" ? { files } : { reason }) };
+  writeFileSync(join(ragDir, REINDEX_STATE_FILE), `${JSON.stringify(state, null, 2)}\n`);
+  return state;
+}
+
+// Reindexa solo el paquete del proyecto. La lista vigilada es la misma que detect y apply
+// (projectDocFiles), la decisión sale de projectSummary (los ficheros que ya no están cuentan como
+// cambiados) y la versión nueva, de projectVersion: sin cambios no conecta con Qdrant ni con Ollama.
+// Las dependencias y runtimes se toman de .docs-rag/request.json tal como están y solo se reescribe la
+// entrada del proyecto: no se borra ni se toca lo demás. No arranca servicios (probeServices solo
+// comprueba), no reinstala .docs-rag/app y no escribe nada fuera de .docs-rag/: ni configs, ni AGENTS.md,
+// ni el bloque de precedencia. Todo lo que se salta se anota en el log y sale con 0.
+export async function reindex({ root, trigger = "manual", run = tryRun, fetchImpl = fetch }) {
+  const ragDir = ensureRagDir(root);
+  const skip = (reason) => recordReindex(ragDir, { trigger, outcome: "skipped", reason });
+  const docFiles = projectDocFiles(root);
+  const invText = readText(join(ragDir, INVENTORY_FILE));
+  if (invText === null) return skip(`${RAG_DIR}/${INVENTORY_FILE} no existe: no hay nada indexado`);
+  let inv;
+  try {
+    inv = JSON.parse(invText);
+  } catch {
+    return skip(`${RAG_DIR}/${INVENTORY_FILE} no es un JSON válido`);
+  }
+  const entry = Object.values(inv.packages ?? {}).find((p) => p && p.ecosystem === "project" && p.status === "indexed");
+  if (!entry) return skip("sin paquete project indexado");
+  const reqText = readText(join(ragDir, REQUEST_FILE));
+  if (reqText === null) return skip(`${RAG_DIR}/${REQUEST_FILE} no existe`);
+  let request;
+  try {
+    request = JSON.parse(reqText);
+  } catch {
+    return skip(`${RAG_DIR}/${REQUEST_FILE} no es un JSON válido`);
+  }
+  if (!request || typeof request !== "object" || !Array.isArray(request.packages)) return skip(`${RAG_DIR}/${REQUEST_FILE} no tiene la lista de paquetes`);
+  const summary = projectSummary(root, docFiles, inv);
+  const added = docFiles.filter((rel) => !(rel in (entry.files ?? {}))).length;
+  if (!summary.changed && !added) return skip("sin cambios");
+  // Candado: un solo reindexado a la vez; el huérfano se quita y se sigue.
+  const lockPath = join(ragDir, REINDEX_LOCK_FILE);
+  const writeLock = () => writeFileSync(lockPath, `${process.pid}\n`, { flag: "wx" });
+  try {
+    writeLock();
+  } catch {
+    if (lockAlive(lockPath)) return skip("otro reindexado en marcha");
+    rmSync(lockPath, { force: true });
+    try {
+      writeLock();
+    } catch {
+      return skip("otro reindexado en marcha");
+    }
+  }
+  try {
+    const services = await probeServices(run, fetchImpl);
+    const apagados = [!services.qdrant.ok && services.qdrant.detail, !services.ollama.ok && services.ollama.detail].filter(Boolean);
+    if (apagados.length) return skip(`servicios apagados: ${apagados.join(" ")}`);
+    const onDisk = new Set(docFiles);
+    let changed = 0;
+    let deleted = 0;
+    for (const [rel, digest] of Object.entries(entry.files ?? {})) {
+      if (!onDisk.has(rel)) {
+        deleted++;
+        continue;
+      }
+      const text = readText(join(root, rel));
+      if (text === null || createHash("sha256").update(lfText(text)).digest("hex") !== digest) changed++;
+    }
+    // Solo la entrada del proyecto: las dependencias y runtimes quedan tal como estaban.
+    const newEntry = { package: entry.package, ecosystem: "project", files: docFiles, version: projectVersion(root, docFiles), runtime: false };
+    const packages = request.packages.map((p) => (p && p.ecosystem === "project" ? newEntry : p));
+    if (!packages.includes(newEntry)) packages.push(newEntry);
+    writeAtomic(join(ragDir, REQUEST_FILE), `${JSON.stringify({ ...request, packages }, null, 2)}\n`);
+    try {
+      const index = await runIndexer(root);
+      return { ...recordReindex(ragDir, { trigger, outcome: "reindexed", files: { added, changed, deleted } }), index };
+    } catch (e) {
+      recordReindex(ragDir, { trigger, outcome: "failed", reason: e.message });
+      throw e;
+    }
+  } finally {
+    rmSync(lockPath, { force: true });
+  }
+}
+
 export async function run(argv) {
   const opts = parseArgs(argv);
-  if (!["detect", "apply", "reset"].includes(opts.command)) throw new SetupDocsRagError(USAGE, 2);
+  if (!["detect", "apply", "reset", "reindex"].includes(opts.command)) throw new SetupDocsRagError(USAGE, 2);
   const root = await resolveRoot(opts);
+  // reindex no toca configs ni reglas: no necesita carpetas de agentes.
+  if (opts.command === "reindex") return JSON.stringify(await reindex({ root, trigger: opts.trigger }), null, 2);
   const tools = selectTools(opts, root);
   if (tools.length === 0) throw new SetupDocsRagError("No hay carpetas de agentes en este proyecto (.opencode/agents, .cursor/agents, .claude/agents, .codex/agents). Ejecuta apm install antes.", 3);
   if (opts.command === "detect") return JSON.stringify(await detect({ root, tools, withProject: opts.withProject }), null, 2);
