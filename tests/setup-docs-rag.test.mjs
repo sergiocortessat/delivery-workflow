@@ -477,6 +477,7 @@ test("reindex sin cambios no conecta y con un cambio reescribe solo la entrada d
   assert.deepEqual(conCambio.files, { added: 0, changed: 1, deleted: 0 });
   assert.deepEqual(conCambio.index, { packages: { "project:x": { status: "indexed", chunks: 2 } } }, "devuelve el resumen del indexador");
   assert.ok(readFileSync(uv.log, "utf8").includes("docs_rag.indexer"), "lanza el indexador");
+  assert.ok(readFileSync(uv.log, "utf8").includes("--project-only"), "el indexador va en modo solo proyecto");
   const request = JSON.parse(readFileSync(join(root, ".docs-rag/request.json"), "utf8"));
   assert.deepEqual(request.packages[0], react, "la dependencia queda tal como estaba");
   assert.deepEqual(request.packages[1], { package: "x", ecosystem: "project", files: projectDocFiles(root), version: projectVersion(root, projectDocFiles(root)), runtime: false });

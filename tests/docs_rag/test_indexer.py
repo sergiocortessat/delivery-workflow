@@ -127,6 +127,40 @@ def test_a_project_left_out_of_the_request_is_deleted(tmp_path):
     assert "project:demo" not in inventory(tmp_path)["packages"]
 
 
+def test_project_only_leaves_a_failed_dependency_alone(tmp_path):
+    """--project-only no reintenta una dependencia en no_docs por un fallo de red; sin él, sí."""
+    store, emb = FakeStore(), FakeEmbedder()
+    # El registro de npm falla sin HTTPError (OSError): «Error al descargar la documentación…».
+    http = FakeHttp({"https://registry.npmjs.org/down/1.0.0": OSError("sin red")})
+    write_project(tmp_path)
+    down = {"package": "down", "ecosystem": "npm", "version": "1.0.0"}
+    files = ["README.md", "docs/uno.md", "docs/dos.md"]
+    request_data(tmp_path, [down, {"package": "demo", "ecosystem": "project", "version": "v1", "files": files}])
+    index_project(tmp_path, http=http, store=store, embedder=emb)
+    entry = inventory(tmp_path)["packages"]["npm:down"]
+    assert entry["status"] == "no_docs" and entry["reason"].startswith("Error al descargar")
+
+    # Sin --project-only la dependencia caída se reintenta (descarga de red) y vuelve a fallar.
+    (tmp_path / "docs" / "uno.md").write_text("# Uno\n\n" + "gamma " * 120 + "\n", encoding="utf-8")
+    request_data(tmp_path, [down, {"package": "demo", "ecosystem": "project", "version": "v2", "files": files}])
+    calls = len(http.requested_keys)
+    r = index_project(tmp_path, http=http, store=store, embedder=emb)
+    assert len(http.requested_keys) > calls and r["no_docs"][0]["package"] == "npm:down"
+    assert r["reindexed"] == ["project:demo"]
+
+    # Con --project-only nada de red: la dependencia intacta en el inventario y en Qdrant.
+    (tmp_path / "docs" / "uno.md").write_text("# Uno\n\n" + "delta " * 120 + "\n", encoding="utf-8")
+    request_data(tmp_path, [down, {"package": "demo", "ecosystem": "project", "version": "v3", "files": files}])
+    calls, deletes = len(http.requested_keys), len(store.deleted)
+    r = index_project(tmp_path, http=http, store=store, embedder=emb, project_only=True)
+    assert r["reindexed"] == ["project:demo"] and r["indexed"] == r["deleted"] == []
+    assert len(http.requested_keys) == calls, "con --project-only no se reintenta la dependencia caída"
+    assert len(store.deleted) == deletes, "con --project-only no se borra ninguna otra entrada"
+    entry = inventory(tmp_path)["packages"]["npm:down"]
+    assert entry["status"] == "no_docs" and entry["reason"].startswith("Error al descargar")
+    assert store.count_chunks("npm", "down") == 0
+
+
 def test_a_project_without_readable_files_is_no_docs(tmp_path):
     request_data(tmp_path, [{"package": "demo", "ecosystem": "project", "version": "v1", "files": ["docs/falta.md"]}])
     r = index_project(tmp_path, http=FakeHttp({}), store=FakeStore(), embedder=FakeEmbedder())
