@@ -1,6 +1,6 @@
 # El script de comprobaciones
 
-Lee esta referencia cuando el ciclo pida las comprobaciones del script o necesites saber qué ejecuta, cómo leer su JSON o qué significa su código de salida. El script está en `<carpeta de esta skill>/scripts/checks.mjs` y se lanza desde la raíz del repositorio.
+Lee esta referencia cuando el ciclo pida las comprobaciones del script o necesites saber qué ejecuta, cómo leer su JSON o qué significa su código de salida. El script está en `<carpeta de esta skill>/scripts/checks.mjs` y se lanza desde la raíz del repositorio. Lo lanza el orquestador del ciclo; con `fail` antes del `code-tester`, el `code-tester` no se lanza y la ronda falla.
 
 ## De dónde salen los comandos
 
