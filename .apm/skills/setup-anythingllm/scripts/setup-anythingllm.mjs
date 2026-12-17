@@ -1036,16 +1036,9 @@ export async function applyAll({
   timeoutMs = API_TIMEOUT_MS,
   sleep,
 }) {
-  if (!env.exists) {
-    throw new SetupAnythingLlmError(`Falta .env en la raíz del proyecto: crea .env con ${API_KEY_VAR}=… a mano. No se ha tocado nada.`, 2);
-  }
-  if (!env.apiKey) {
-    throw new SetupAnythingLlmError(`Falta ${API_KEY_VAR} en el .env: genera una clave en AnythingLLM, escríbela en .env y repite apply. No se ha tocado nada.`, 2);
-  }
   const configured = env.url ? parseAnythingLlmUrl(env.url) : null;
   const docker = await dockerState(probe);
   if (!docker.daemon.ok) throw new SetupAnythingLlmError(`${docker.daemon.detail} No se ha tocado nada.`, 3);
-  if (typeof fetchFn !== "function") throw new SetupAnythingLlmError("Este Node no trae fetch: usa Node 24 o superior.", 1);
 
   const slug = await workspaceName({ root, exec });
   const configuredPort = configured?.port ?? null;
@@ -1058,6 +1051,18 @@ export async function applyAll({
   const urlChanged = configured ? actualPort !== configuredPort : actualPort !== DEFAULT_PORT;
   const envUrl = urlChanged ? writeEnvUrl(root, url) : { path: ".env", result: "unchanged" };
 
+  const warnings = [];
+  if ((await envInGitignore(root, exec)) === false) {
+    warnings.push(".env no está en .gitignore: añádelo antes de que nada suba al repositorio.");
+  }
+  if (!env.exists || !env.apiKey) {
+    const missing = !env.exists
+      ? `Falta .env en la raíz del proyecto: crea .env con ${API_KEY_VAR}=… a mano.`
+      : `Falta ${API_KEY_VAR} en el .env: genera una clave en AnythingLLM, escríbela en .env y repite apply.`;
+    throw new SetupAnythingLlmError([missing, ...warnings, "El contenedor ya está preparado; no se ha creado el workspace."].join(" "), 2);
+  }
+  if (typeof fetchFn !== "function") throw new SetupAnythingLlmError("Este Node no trae fetch: usa Node 24 o superior.", 1);
+
   const auth = await waitForAnything({ baseUrl: url, apiKey: env.apiKey, fetchFn, timeoutMs, ...(sleep ? { sleep } : {}) });
   if (!auth.ok) {
     if (auth.status === 401 || auth.status === 403) {
@@ -1069,10 +1074,6 @@ export async function applyAll({
     throw new SetupAnythingLlmError(`AnythingLLM no respondió en ${url} a tiempo (GET /v1/auth).`, 5);
   }
   const workspace = await ensureWorkspace({ baseUrl: url, slug, apiKey: env.apiKey, fetchFn });
-  const warnings = [];
-  if ((await envInGitignore(root, exec)) === false) {
-    warnings.push(".env no está en .gitignore: añádelo antes de que nada suba al repositorio.");
-  }
   const hooks = await installGitHooks({ root, probe });
   if (!hooks.ok) warnings.push(`No se instalaron los hooks de git: ${hooks.detail}`);
   const syncEnv = urlChanged ? { ...env, url } : env;

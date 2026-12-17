@@ -332,15 +332,17 @@ test("apply_creates_or_reuses_container_workspace_and_hooks", async () => {
   assert.ok(!dockerB.calls.some((c) => c.args[0] === "run"), "no crea otro contenedor");
   assert.deepEqual([b.workspace.slug, b.workspace.result], ["otro-app", "created"]);
   assert.ok(apiB.uploads.every((u) => u.addToWorkspaces === "otro-app"), "cada proyecto solo ve sus documentos");
-  // Sin clave en el .env: dice qué falta y para antes de tocar Docker o la API (punto 2).
+  // Sin clave en el .env: prepara el contenedor, dice qué falta y para antes del workspace (RF-03).
   const sinClave = project({ env: "OTRA=1\n", gitignore: ".env\n" });
-  const dockerNada = fakeDocker();
+  const dockerSinClave = fakeDocker();
+  const apiSinClave = fakeApi();
   await assert.rejects(
-    run(["apply", "--root", sinClave], { probe: dockerNada.fn, fetchFn: fakeApi().fn }),
+    run(["apply", "--root", sinClave], { probe: dockerSinClave.fn, fetchFn: apiSinClave.fn }),
     (e) => e instanceof SetupAnythingLlmError && e.code === 2 && /Falta ANYTHINGLLM_API_KEY/.test(e.message),
   );
-  assert.equal(dockerNada.calls.length, 0, "no toca Docker ni la API");
-  await assert.rejects(run(["apply", "--root", project({ gitignore: ".env\n" })], { probe: dockerNada.fn, fetchFn: fakeApi().fn }), /Falta \.env en la raíz/);
+  assert.ok(dockerSinClave.calls.some((c) => c.args[0] === "run"), "crea el contenedor aunque falte la clave");
+  assert.equal(apiSinClave.calls.length, 0, "no llama a la API: se detiene antes del workspace");
+  await assert.rejects(run(["apply", "--root", project({ gitignore: ".env\n" })], { probe: dockerSinClave.fn, fetchFn: apiSinClave.fn }), /Falta \.env en la raíz/);
 });
 
 test("apply_is_idempotent", async () => {
@@ -901,4 +903,60 @@ test("hooks_do_not_modify_check_status_contract", () => {
   assert.match(conHooks, /^Hooks de git: instalados$/m, "solo puede variar el valor de la línea de hooks");
   assert.doesNotMatch(conHooks + gatesDespues, /anythingllm/i, "check-status no menciona el servicio nuevo");
   assert.doesNotMatch(readFileSync(CHECK_SH, "utf8"), /anythingllm/i, "ni una compuerta nueva en check-status.sh");
+});
+
+// --- Escenario 12: Aplicar antes de configurar la clave ---
+
+test("apply_without_api_key_starts_container_before_workspace", async () => {
+  // Falta el .env y .gitignore no lo protege: crea el contenedor, avisa y dice qué falta (RF-03).
+  const sinEnv = project({ gitignore: "node_modules\n" });
+  const dockerCrea = fakeDocker();
+  const apiNada = fakeApi();
+  await assert.rejects(
+    run(["apply", "--root", sinEnv], { probe: dockerCrea.fn, fetchFn: apiNada.fn }),
+    (e) =>
+      e instanceof SetupAnythingLlmError && e.code === 2 &&
+      /Falta \.env en la raíz del proyecto/.test(e.message) &&
+      /\.env no está en \.gitignore/.test(e.message) &&
+      /no se ha creado el workspace/.test(e.message),
+  );
+  assert.ok(dockerCrea.calls.some((c) => c.args[0] === "run"), "crea el contenedor antes de exigir la clave");
+  assert.equal(apiNada.calls.length, 0, "sin .env no llama a la API");
+  assert.ok(!existsSync(join(sinEnv, ".git", STATE_FILE)), "no deja estado de sincronización");
+  // Contenedor parado y .env sin clave: lo arranca y se detiene antes del workspace.
+  const sinClave = project({ env: "OTRA=1\n", gitignore: ".env\n" });
+  const dockerArranca = fakeDocker({ container: { status: "Exited (0) 5 minutes ago", image: IMAGE, ports: "" } });
+  await assert.rejects(
+    run(["apply", "--root", sinClave], { probe: dockerArranca.fn, fetchFn: apiNada.fn }),
+    (e) =>
+      e instanceof SetupAnythingLlmError && e.code === 2 &&
+      /Falta ANYTHINGLLM_API_KEY/.test(e.message) &&
+      !/\.gitignore/.test(e.message),
+  );
+  assert.ok(dockerArranca.calls.some((c) => c.args[0] === "start"), "arranca el contenedor aunque falte la clave");
+  assert.ok(!dockerArranca.calls.some((c) => c.args[0] === "run"), "no recrea el contenedor existente");
+  assert.equal(apiNada.calls.length, 0, "sin clave tampoco llega a llamar a la API");
+  assert.ok(!existsSync(join(sinClave, ".git", STATE_FILE)), "no deja estado de sincronización");
+});
+
+test("apply_with_api_key_continues_to_workspace", async () => {
+  // La pasada sin clave dejó el contenedor listo; al escribir la clave, apply continúa hasta el workspace.
+  const root = project({ gitignore: ".env\n", remote: "https://github.com/venturars/delivery-workflow.git", files: { "README.md": "# Demo\n" } });
+  const dockerPre = fakeDocker();
+  await assert.rejects(run(["apply", "--root", root], { probe: dockerPre.fn, fetchFn: fakeApi().fn }), /Falta \.env en la raíz/);
+  assert.ok(dockerPre.calls.some((c) => c.args[0] === "run"), "la pasada sin clave prepara el contenedor");
+  // La persona escribe la clave a mano en el .env y repite apply.
+  writeFileSync(join(root, ".env"), `ANYTHINGLLM_API_KEY=${KEY}\n`);
+  const dockerUp = fakeDocker({ container: { status: "Up 2 hours", image: IMAGE, ports: "127.0.0.1:3001->3001/tcp" } });
+  const api = fakeApi();
+  const out = await run(["apply", "--root", root], { probe: dockerUp.fn, fetchFn: api.fn, sleep: async () => {} });
+  assert.ok(!out.includes(KEY), "la salida no lleva la clave");
+  const r = JSON.parse(out);
+  assert.equal(r.container.result, "reused");
+  assert.ok(!dockerUp.calls.some((c) => c.args[0] === "run"), "no crea otro contenedor");
+  assert.deepEqual([r.workspace.slug, r.workspace.result], [SLUG, "created"]);
+  assert.ok(api.calls.some((c) => c.method === "POST" && c.path === "/api/v1/workspace/new"), "continúa hasta crear el workspace");
+  assert.equal(r.hooks.ok, true);
+  assert.equal(r.sync.outcome, "synced");
+  assert.equal(readFileSync(join(root, ".env"), "utf8"), `ANYTHINGLLM_API_KEY=${KEY}\n`, "el .env queda como lo dejó la persona");
 });
