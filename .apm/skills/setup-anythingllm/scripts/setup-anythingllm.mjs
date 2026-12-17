@@ -510,9 +510,11 @@ function gitManifestFiles(root) {
   }
 }
 
-// SKILL.md y los *.agent.md que haya instalados en apm_modules/venturars/delivery-workflow/, aunque git ignore apm_modules.
+// SKILL.md, *.agent.md, README.md, GLOSSARY.md y documentos de docs/ del paquete instalado
+// en apm_modules/venturars/delivery-workflow/, aunque git ignore apm_modules.
 function packageDocumentFiles(root) {
-  const base = join(root, "apm_modules", "venturars", "delivery-workflow");
+  const packageRoot = "apm_modules/venturars/delivery-workflow";
+  const base = join(root, ...packageRoot.split("/"));
   const out = [];
   const visit = (dir, rel) => {
     let entries;
@@ -523,11 +525,17 @@ function packageDocumentFiles(root) {
     }
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       const nextRel = rel ? `${rel}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) visit(join(dir, entry.name), nextRel);
-      else if (entry.isFile() && (entry.name === "SKILL.md" || entry.name.endsWith(".agent.md"))) out.push(nextRel);
+      if (entry.isDirectory()) {
+        if (entry.name === ".git" || entry.name === "node_modules") continue;
+        visit(join(dir, entry.name), nextRel);
+      } else if (entry.isFile()) {
+        const rootDoc = nextRel === `${packageRoot}/README.md` || nextRel === `${packageRoot}/GLOSSARY.md`;
+        const docsDoc = nextRel.startsWith(`${packageRoot}/docs/`) && /\.(?:md|mdx|rst)$/i.test(entry.name);
+        if (entry.name === "SKILL.md" || entry.name.endsWith(".agent.md") || rootDoc || docsDoc) out.push(nextRel);
+      }
     }
   };
-  visit(base, "apm_modules/venturars/delivery-workflow");
+  visit(base, packageRoot);
   return out;
 }
 
