@@ -449,6 +449,31 @@ export async function waitForAnything({ baseUrl, apiKey, fetchFn, timeoutMs = AP
   return { ok: false, status: last.status };
 }
 
+export async function checkCollectorAvailable({ baseUrl, apiKey, fetchFn }) {
+  const result = await requestJson(fetchFn, `${baseUrl}/api/v1/document/accepted-file-types`, {
+    headers: { Authorization: `Bearer ${apiKey}` },
+  });
+  if (result.status !== 200) {
+    const detail = result.status === null ? "sin respuesta" : `HTTP ${result.status}`;
+    throw new SetupAnythingLlmError(`AnythingLLM no está disponible: GET /v1/document/accepted-file-types respondió ${detail}.`, 5);
+  }
+  return true;
+}
+
+export async function waitForAcceptedFileTypes({ baseUrl, apiKey, fetchFn, timeoutMs = API_TIMEOUT_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  const headers = { Authorization: `Bearer ${apiKey}` };
+  const deadline = Date.now() + timeoutMs;
+  let last = { status: null };
+  for (;;) {
+    const r = await requestJson(fetchFn, `${baseUrl}/api/v1/document/accepted-file-types`, { headers });
+    last = r;
+    if (r.status === 200) return { ok: true, status: 200 };
+    if (Date.now() >= deadline) break;
+    await sleep(1000);
+  }
+  return { ok: false, status: last.status };
+}
+
 export async function ensureWorkspace({ baseUrl, slug, apiKey, fetchFn }) {
   const headers = { Authorization: `Bearer ${apiKey}` };
   const found = await requestJson(fetchFn, `${baseUrl}/api/v1/workspace/${encodeURIComponent(slug)}`, { headers });
@@ -599,6 +624,10 @@ export async function uploadDocument({ baseUrl, workspace, apiKey, fetchFn, rel,
   if (result.status === 401 || result.status === 403) {
     throw new SetupAnythingLlmError(`AnythingLLM no aceptó ${API_KEY_VAR} (HTTP ${result.status}).`, 5);
   }
+  const uploadError = typeof result.body?.error === "string" ? result.body.error : "";
+  if (result.status >= 500 && result.status < 600 && /not online/i.test(uploadError)) {
+    throw new SetupAnythingLlmError(`AnythingLLM no está procesando documentos (HTTP ${result.status}): ${redact(uploadError, apiKey)}`, 5);
+  }
   const rejected = (reason) => {
     const error = new SetupAnythingLlmError(`AnythingLLM rechazó el documento ${rel}: ${reason}.`, 5);
     error.fileRejected = true;
@@ -722,7 +751,7 @@ function appendSyncLog(dir, line, secret) {
   appendFileSync(join(dir, LOG_FILE), `${redact(line, secret)}\n`);
 }
 
-async function syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, context }) {
+async function syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, context, retryFailed = false }) {
   if (!env.exists || !env.apiKey) {
     const error = new SetupAnythingLlmError(`Falta ${API_KEY_VAR} en el .env: no se ha sincronizado nada.`, 2);
     error.skip = true;
@@ -731,6 +760,7 @@ async function syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, 
   if (typeof fetchFn !== "function") throw new SetupAnythingLlmError("Este Node no trae fetch: usa Node 24 o superior.", 1);
   const configured = env.url ? parseAnythingLlmUrl(env.url) : null;
   const baseUrl = configured?.url ?? DEFAULT_URL;
+  await checkCollectorAvailable({ baseUrl, apiKey: env.apiKey, fetchFn });
   const slug = await workspaceName({ root, exec });
   context.workspace = slug;
 
@@ -757,7 +787,7 @@ async function syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, 
   for (const rel of currentRels) {
     const previous = previousDocuments[rel];
     if (isFailedEntry(previous)) {
-      if (previous.hash !== currentHashes.get(rel)) updated.push(rel);
+      if (previous.hash !== currentHashes.get(rel) || retryFailed) updated.push(rel);
       continue;
     }
     if (!previous || typeof previous !== "object" || !previous.location) added.push(rel);
@@ -773,7 +803,7 @@ async function syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, 
   const nextDocuments = {};
   for (const rel of currentRels) {
     const previous = previousDocuments[rel];
-    if (isFailedEntry(previous) && previous.hash === currentHashes.get(rel)) {
+    if (isFailedEntry(previous) && previous.hash === currentHashes.get(rel) && !retryFailed) {
       nextDocuments[rel] = { hash: currentHashes.get(rel), failed: previous.failed };
       continue;
     }
@@ -870,6 +900,7 @@ export async function syncAll({
   probe = defaultProbe,
   fetchFn = globalThis.fetch,
   exec = execFile,
+  retryFailed = false,
 } = {}) {
   const dir = await gitDir(root, exec);
   mkdirSync(dir, { recursive: true });
@@ -902,7 +933,7 @@ export async function syncAll({
   };
   try {
     if (!env) env = loadEnv(root);
-    return await syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, context });
+    return await syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, context, retryFailed });
   } catch (e) {
     const when = new Date().toISOString();
     const outcome = e?.skip ? "skipped" : "failed";
@@ -1106,9 +1137,24 @@ export async function applyAll({
   const workspace = await ensureWorkspace({ baseUrl: url, slug, apiKey: env.apiKey, fetchFn });
   const hooks = await installGitHooks({ root, probe });
   if (!hooks.ok) warnings.push(`No se instalaron los hooks de git: ${hooks.detail}`);
-  const syncEnv = urlChanged ? { ...env, url } : env;
-  const sync = await syncAll({ root, env: syncEnv, trigger: "apply", probe, fetchFn, exec });
-  if (sync.outcome !== "synced") warnings.push(`La carga inicial no se completó: ${sync.reason ?? sync.outcome}.`);
+  const collector = await waitForAcceptedFileTypes({
+    baseUrl: url,
+    apiKey: env.apiKey,
+    fetchFn,
+    timeoutMs,
+    ...(sleep ? { sleep } : {}),
+  });
+  let sync;
+  if (!collector.ok) {
+    const detail = collector.status === null ? "sin respuesta" : `HTTP ${collector.status}`;
+    const reason = `AnythingLLM no respondió 200 en GET /v1/document/accepted-file-types (${detail}).`;
+    warnings.push(`${reason} No se ha iniciado la carga inicial; repite apply cuando el collector esté disponible.`);
+    sync = { outcome: "skipped", reason, workspace: slug };
+  } else {
+    const syncEnv = urlChanged ? { ...env, url } : env;
+    sync = await syncAll({ root, env: syncEnv, trigger: "apply", probe, fetchFn, exec, retryFailed: true });
+    if (sync.outcome !== "synced") warnings.push(`La carga inicial no se completó: ${sync.reason ?? sync.outcome}.`);
+  }
   return {
     container,
     url: { port: actualPort, url, changed: urlChanged, envFile: envUrl },
