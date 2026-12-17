@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // AnythingLLM local compartido: contenedor Docker fijado, volumen persistente y un workspace por proyecto.
 // El script escribe JSON por stdout y nunca pregunta: la skill habla con la persona.
-import { execFile as execFileCb } from "node:child_process";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { execFile as execFileCb, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { MANIFESTS, MAX_DOC_BYTES, projectDocFiles } from "../../setup-docs-rag/scripts/setup-docs-rag.mjs";
 
 const execFile = promisify(execFileCb);
 const here = dirname(fileURLToPath(import.meta.url));
@@ -29,9 +31,11 @@ export const MODEL = "setup-anythingllm";
 export const STATE_FILE = "anythingllm-sync.state";
 export const LOCK_FILE = "anythingllm-sync.lock";
 export const LOG_FILE = "anythingllm-sync.log";
-export const COMMANDS = ["detect", "apply"];
+export const COMMANDS = ["detect", "apply", "sync", "reset"];
+export { MAX_DOC_BYTES };
 const TIMEOUT_MS = 10000;
 const API_TIMEOUT_MS = 120000;
+const UPLOAD_TIMEOUT_MS = 180000;
 const MAX_PORT_TRIES = 100;
 
 // El entrypoint oficial se lanza después de enlazar /app/server/.env con el .env del volumen,
@@ -40,23 +44,29 @@ export const ENTRYPOINT_WRAPPER =
   'set -e; mkdir -p "$STORAGE_DIR"; [ -f "$STORAGE_DIR/.env" ] || touch "$STORAGE_DIR/.env"; rm -f /app/server/.env; ln -s "$STORAGE_DIR/.env" /app/server/.env; exec /bin/bash /usr/local/bin/docker-entrypoint.sh';
 
 export const USAGE = [
-  "Uso: setup-anythingllm.mjs <detect|apply> [opciones]",
+  "Uso: setup-anythingllm.mjs <detect|apply|sync|reset> [opciones]",
   `  detect   Estado de Docker, contenedor ${CONTAINER_NAME}, puerto, .env, GET /v1/auth, workspace y última sincronización (JSON). No escribe.`,
-  "  apply    Arranca o crea el contenedor fijado, crea o reutiliza el workspace del proyecto y, si elige otro puerto, escribe solo ANYTHINGLLM_URL.",
-  "Opciones: --root RUTA",
+  "  apply    Arranca o crea el contenedor fijado, crea o reutiliza el workspace, instala los hooks e hace la carga inicial; si elige otro puerto, escribe solo ANYTHINGLLM_URL.",
+  "  sync     Sube solo documentos nuevos o modificados y quita los antiguos o borrados del workspace. Sale con 0 también si AnythingLLM no responde.",
+  "  reset    Elimina el workspace del proyecto y su estado de sincronización, sin tocar contenedor, volumen ni workspaces ajenos.",
+  "Opciones: --root RUTA  --trigger MOTIVO (sync)",
 ].join("\n");
 
 // --- Argumentos ---
 
 export function parseArgs(argv) {
   const [command, ...rest] = argv;
-  const opts = { command, root: null };
+  const opts = { command, root: null, trigger: "manual" };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === "--root") {
       const value = rest[++i];
       if (value === undefined || value === "" || value.startsWith("--")) throw new SetupAnythingLlmError("--root necesita una ruta.", 2);
       opts.root = value;
+    } else if (a === "--trigger") {
+      const value = rest[++i];
+      if (value === undefined || value === "" || value.startsWith("--")) throw new SetupAnythingLlmError("--trigger necesita un motivo.", 2);
+      opts.trigger = value;
     } else {
       throw new SetupAnythingLlmError(`Argumento desconocido: ${a}\n${USAGE}`, 2);
     }
@@ -397,14 +407,14 @@ export async function ensureContainer({ port, probe = defaultProbe, recreate = f
 
 // --- Cliente HTTP y workspace ---
 
-export async function requestJson(fetchFn, url, { method = "GET", headers = {}, body } = {}) {
+export async function requestJson(fetchFn, url, { method = "GET", headers = {}, body, timeout = TIMEOUT_MS } = {}) {
   let response;
   try {
     response = await fetchFn(url, {
       method,
       headers: { Accept: "application/json", ...headers },
       ...(body !== undefined ? { body } : {}),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeout),
     });
   } catch {
     return { status: null, body: null };
@@ -474,6 +484,445 @@ async function resolveApplyPort({ preferredPort, container, probe }) {
   if (!status.occupied || status.ours) return { port: preferredPort, recreate: false };
   const free = await findFreePort(Math.max(preferredPort + 1, DEFAULT_PORT + 1), container, probe);
   return { port: free, recreate: false };
+}
+
+// --- Selección de documentos y operaciones de sincronización ---
+
+function isFile(path) {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+// Manifiestos que conoce git, a cualquier profundidad: las mismas reglas que setup-docs-rag (MANIFESTS), sin lockfiles.
+function gitManifestFiles(root) {
+  try {
+    const out = execFileSync(
+      "git",
+      ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...MANIFESTS.map((m) => `:(glob)**/${m.file}`)],
+      { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    );
+    return out.split("\0").filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+// SKILL.md y los *.agent.md que haya instalados en apm_modules/venturars/delivery-workflow/, aunque git ignore apm_modules.
+function packageDocumentFiles(root) {
+  const base = join(root, "apm_modules", "venturars", "delivery-workflow");
+  const out = [];
+  const visit = (dir, rel) => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      const nextRel = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) visit(join(dir, entry.name), nextRel);
+      else if (entry.isFile() && (entry.name === "SKILL.md" || entry.name.endsWith(".agent.md"))) out.push(nextRel);
+    }
+  };
+  visit(base, "apm_modules/venturars/delivery-workflow");
+  return out;
+}
+
+// Documentación del proyecto: projectDocFiles y sus reglas, más las fuentes extra que pide la spec.
+export function projectDocuments(root) {
+  const selected = new Set();
+  try {
+    for (const rel of projectDocFiles(root)) selected.add(rel);
+  } catch {
+    // sin lista de projectDocFiles se queda con las fuentes extra
+  }
+  for (const rel of ["AGENTS.md", "CLAUDE.md", "README.md", "GLOSSARY.md"]) {
+    if (isFile(join(root, rel))) selected.add(rel);
+  }
+  for (const rel of gitManifestFiles(root)) selected.add(rel);
+  for (const rel of packageDocumentFiles(root)) selected.add(rel);
+  const files = [];
+  for (const rel of selected) {
+    if (!rel || rel.startsWith("/") || rel.split("/").includes("..")) continue;
+    let stat;
+    try {
+      stat = statSync(join(root, rel));
+    } catch {
+      continue;
+    }
+    if (!stat.isFile() || stat.size > MAX_DOC_BYTES) continue;
+    files.push(rel);
+  }
+  return files.sort();
+}
+
+export function documentHash(root, rel) {
+  return createHash("sha256").update(readFileSync(join(root, rel))).digest("hex");
+}
+
+// La ruta original viaja en metadatos y el nombre subido la codifica para que dos basenames iguales no colisionen.
+export function uploadFilename(rel) {
+  return encodeURIComponent(rel);
+}
+
+export function documentMetadata(rel) {
+  return { title: rel, url: rel, docSource: rel, description: rel };
+}
+
+function mimeFor(rel) {
+  return /\.json$/i.test(rel) ? "application/json" : "text/plain";
+}
+
+export async function uploadDocument({ baseUrl, workspace, apiKey, fetchFn, rel, content }) {
+  const form = new FormData();
+  form.append("addToWorkspaces", workspace);
+  form.append("metadata", JSON.stringify(documentMetadata(rel)));
+  form.append("file", new Blob([content], { type: mimeFor(rel) }), uploadFilename(rel));
+  const result = await requestJson(fetchFn, `${baseUrl}/api/v1/document/upload`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}` },
+    body: form,
+    timeout: UPLOAD_TIMEOUT_MS,
+  });
+  if (result.status === null) throw new SetupAnythingLlmError(`AnythingLLM no responde en ${baseUrl} al subir ${rel}.`, 5);
+  if (result.status === 401 || result.status === 403) {
+    throw new SetupAnythingLlmError(`AnythingLLM no aceptó ${API_KEY_VAR} (HTTP ${result.status}).`, 5);
+  }
+  if (result.status !== 200 && result.status !== 201) {
+    throw new SetupAnythingLlmError(`POST /v1/document/upload respondió HTTP ${result.status} al subir ${rel}.`, 5);
+  }
+  if (result.body?.success === false) throw new SetupAnythingLlmError(`AnythingLLM rechazó el documento ${rel}.`, 5);
+  const location = result.body?.documents?.[0]?.location ?? result.body?.document?.location ?? result.body?.location ?? null;
+  if (!location) throw new SetupAnythingLlmError(`AnythingLLM no devolvió location para ${rel}.`, 5);
+  return location;
+}
+
+export async function removeDocumentLocations({ baseUrl, workspace, apiKey, fetchFn, locations }) {
+  const unique = [...new Set((locations ?? []).filter(Boolean))];
+  if (unique.length === 0) return;
+  const headers = { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" };
+  const updated = await requestJson(fetchFn, `${baseUrl}/api/v1/workspace/${encodeURIComponent(workspace)}/update-embeddings`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ adds: [], deletes: unique }),
+    timeout: UPLOAD_TIMEOUT_MS,
+  });
+  if (updated.status === null) throw new SetupAnythingLlmError(`AnythingLLM no responde en ${baseUrl} al quitar documentos del workspace.`, 5);
+  if (updated.status === 401 || updated.status === 403) throw new SetupAnythingLlmError(`AnythingLLM no aceptó ${API_KEY_VAR} (HTTP ${updated.status}).`, 5);
+  if (updated.status !== 200) throw new SetupAnythingLlmError(`POST /v1/workspace/${workspace}/update-embeddings respondió HTTP ${updated.status}.`, 5);
+  const removed = await requestJson(fetchFn, `${baseUrl}/api/v1/system/remove-documents`, {
+    method: "DELETE",
+    headers,
+    body: JSON.stringify({ names: unique }),
+    timeout: UPLOAD_TIMEOUT_MS,
+  });
+  if (removed.status === null) throw new SetupAnythingLlmError(`AnythingLLM no responde en ${baseUrl} al borrar documentos antiguos.`, 5);
+  if (removed.status === 401 || removed.status === 403) throw new SetupAnythingLlmError(`AnythingLLM no aceptó ${API_KEY_VAR} (HTTP ${removed.status}).`, 5);
+  if (removed.status !== 200 && removed.status !== 204) throw new SetupAnythingLlmError(`DELETE /v1/system/remove-documents respondió HTTP ${removed.status}.`, 5);
+}
+
+export function workspaceDocumentEntries(documents) {
+  const out = [];
+  for (const doc of Array.isArray(documents) ? documents : []) {
+    if (!doc || typeof doc !== "object") continue;
+    const location = doc.docpath ?? doc.location ?? doc.path ?? null;
+    let metadata = doc.metadata;
+    if (typeof metadata === "string") {
+      try {
+        metadata = JSON.parse(metadata);
+      } catch {
+        metadata = {};
+      }
+    }
+    if (!metadata || typeof metadata !== "object") metadata = {};
+    const source = metadata.docSource ?? doc.docSource ?? null;
+    const title = metadata.title ?? doc.title ?? null;
+    const url = metadata.url ?? doc.url ?? null;
+    const rel = source ?? title ?? url ?? doc.rel ?? null;
+    out.push({ location, rel, source, title, url });
+  }
+  return out;
+}
+
+async function fetchWorkspaceSnapshot({ baseUrl, slug, apiKey, fetchFn }) {
+  const result = await requestJson(fetchFn, `${baseUrl}/api/v1/workspace/${encodeURIComponent(slug)}`, {
+    headers: { Authorization: `Bearer ${apiKey}` },
+  });
+  if (result.status === null) throw new SetupAnythingLlmError(`AnythingLLM no responde en ${baseUrl}.`, 5);
+  if (result.status === 401 || result.status === 403) throw new SetupAnythingLlmError(`AnythingLLM no aceptó ${API_KEY_VAR} (HTTP ${result.status}).`, 5);
+  if (result.status === 400 || result.status === 404) return { exists: false, documents: [] };
+  if (result.status !== 200) throw new SetupAnythingLlmError(`GET /v1/workspace/${slug} respondió HTTP ${result.status}.`, 5);
+  const list = workspaceList(result.body);
+  if (list.length === 0) return { exists: false, documents: [] };
+  const workspace = list.find((w) => w && (w.slug === slug || w.name === slug)) ?? list[0];
+  return { exists: true, documents: workspaceDocumentEntries(workspace?.documents) };
+}
+
+// --- Hooks de git y estado de sincronización ---
+
+export async function installGitHooks({ root, probe = defaultProbe }) {
+  const script = join(here, "..", "..", "commit-changes", "scripts", "install-git-hooks.sh");
+  if (!existsSync(script)) return { ok: false, detail: "no se encontró commit-changes/scripts/install-git-hooks.sh." };
+  try {
+    const result = await probe("bash", [script], { cwd: root });
+    if (result?.ok) return { ok: true, detail: null };
+    const detail = String(result?.stderr || result?.stdout || result?.message || "").trim().slice(-400);
+    return { ok: false, detail: detail || "install-git-hooks.sh salió con error." };
+  } catch {
+    return { ok: false, detail: "no se pudo ejecutar install-git-hooks.sh." };
+  }
+}
+
+function readStateFile(dir) {
+  const text = readText(join(dir, STATE_FILE));
+  if (text === null) return null;
+  try {
+    const state = JSON.parse(text);
+    return state && typeof state === "object" ? state : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStateFile(dir, state) {
+  mkdirSync(dir, { recursive: true });
+  writeAtomic(join(dir, STATE_FILE), `${JSON.stringify(state, null, 2)}\n`);
+}
+
+export function lockAlive(path) {
+  const pid = Number(String(readText(path) ?? "").trim());
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+
+function appendSyncLog(dir, line, secret) {
+  mkdirSync(dir, { recursive: true });
+  appendFileSync(join(dir, LOG_FILE), `${redact(line, secret)}\n`);
+}
+
+async function syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, context }) {
+  if (!env.exists || !env.apiKey) {
+    const error = new SetupAnythingLlmError(`Falta ${API_KEY_VAR} en el .env: no se ha sincronizado nada.`, 2);
+    error.skip = true;
+    throw error;
+  }
+  if (typeof fetchFn !== "function") throw new SetupAnythingLlmError("Este Node no trae fetch: usa Node 24 o superior.", 1);
+  const configured = env.url ? parseAnythingLlmUrl(env.url) : null;
+  const baseUrl = configured?.url ?? DEFAULT_URL;
+  const slug = await workspaceName({ root, exec });
+  context.workspace = slug;
+
+  const snapshot = await fetchWorkspaceSnapshot({ baseUrl, slug, apiKey: env.apiKey, fetchFn });
+  let rebuild = false;
+  if (!snapshot.exists) {
+    await ensureWorkspace({ baseUrl, slug, apiKey: env.apiKey, fetchFn });
+    rebuild = true;
+    context.documents = {};
+    context.commit = existingState?.commit ?? null;
+  }
+  const previousDocuments = rebuild
+    ? {}
+    : existingState?.documents && typeof existingState.documents === "object"
+      ? existingState.documents
+      : {};
+  const existingEntries = rebuild ? [] : snapshot.documents;
+
+  const currentRels = projectDocuments(root);
+  const currentHashes = new Map(currentRels.map((rel) => [rel, documentHash(root, rel)]));
+  const added = [];
+  const updated = [];
+  const deleted = [];
+  for (const rel of currentRels) {
+    const previous = previousDocuments[rel];
+    if (!previous || typeof previous !== "object" || !previous.location) added.push(rel);
+    else if (previous.hash !== currentHashes.get(rel)) updated.push(rel);
+  }
+  for (const rel of Object.keys(previousDocuments)) {
+    if (!currentHashes.has(rel)) deleted.push(rel);
+  }
+  added.sort();
+  updated.sort();
+  deleted.sort();
+
+  const nextDocuments = {};
+  for (const rel of currentRels) {
+    const previous = previousDocuments[rel];
+    if (previous && typeof previous === "object" && previous.location && !added.includes(rel) && !updated.includes(rel)) {
+      nextDocuments[rel] = { hash: currentHashes.get(rel), location: previous.location };
+    }
+  }
+
+  const entriesByRel = new Map();
+  for (const entry of existingEntries) {
+    if (!entry.rel) continue;
+    if (!entriesByRel.has(entry.rel)) entriesByRel.set(entry.rel, new Set());
+    if (entry.location) entriesByRel.get(entry.rel).add(entry.location);
+  }
+
+  const deletedLocations = new Set();
+  for (const rel of deleted) {
+    const previous = previousDocuments[rel];
+    if (previous?.location) deletedLocations.add(previous.location);
+    for (const location of entriesByRel.get(rel) ?? []) deletedLocations.add(location);
+  }
+  if (deletedLocations.size) {
+    await removeDocumentLocations({ baseUrl, workspace: slug, apiKey: env.apiKey, fetchFn, locations: [...deletedLocations] });
+  }
+
+  for (const rel of [...new Set([...added, ...updated])].sort()) {
+    const conflicts = new Set();
+    const previous = previousDocuments[rel];
+    if (previous?.location) conflicts.add(previous.location);
+    for (const location of entriesByRel.get(rel) ?? []) conflicts.add(location);
+    if (conflicts.size) {
+      await removeDocumentLocations({ baseUrl, workspace: slug, apiKey: env.apiKey, fetchFn, locations: [...conflicts] });
+    }
+    const location = await uploadDocument({
+      baseUrl,
+      workspace: slug,
+      apiKey: env.apiKey,
+      fetchFn,
+      rel,
+      content: readFileSync(join(root, rel)),
+    });
+    nextDocuments[rel] = { hash: currentHashes.get(rel), location };
+  }
+
+  const when = new Date().toISOString();
+  const commit = await gitText(root, ["rev-parse", "HEAD"], exec);
+  const files = { added: added.length, updated: updated.length, deleted: deleted.length };
+  const paths = { added, updated, deleted };
+  const state = {
+    workspace: slug,
+    commit,
+    updated: when,
+    when,
+    trigger,
+    outcome: "synced",
+    files,
+    paths,
+    documents: nextDocuments,
+  };
+  writeStateFile(dir, state);
+  const detail = added.length || updated.length || deleted.length
+    ? `sincronizado: añadidos ${added.length}${added.length ? ` (${added.join(", ")})` : ""}, actualizados ${updated.length}${updated.length ? ` (${updated.join(", ")})` : ""}, borrados ${deleted.length}${deleted.length ? ` (${deleted.join(", ")})` : ""}`
+    : "sincronizado: sin cambios";
+  appendSyncLog(dir, `${when} ${trigger} ${detail}`, env.apiKey);
+  return {
+    when,
+    trigger,
+    outcome: "synced",
+    workspace: slug,
+    files,
+    paths,
+    documents: currentRels.length,
+    commit,
+  };
+}
+
+export async function syncAll({
+  root,
+  env: envInput = null,
+  trigger = "manual",
+  probe = defaultProbe,
+  fetchFn = globalThis.fetch,
+  exec = execFile,
+} = {}) {
+  const dir = await gitDir(root, exec);
+  mkdirSync(dir, { recursive: true });
+  const lockPath = join(dir, LOCK_FILE);
+  const acquire = () => writeFileSync(lockPath, `${process.pid}\n`, { flag: "wx" });
+  const skipLocked = () => {
+    const when = new Date().toISOString();
+    const reason = "otro sync en marcha";
+    appendSyncLog(dir, `${when} ${trigger} saltado: ${reason}`, envInput?.apiKey ?? null);
+    return { when, trigger, outcome: "skipped", reason };
+  };
+  try {
+    acquire();
+  } catch {
+    if (lockAlive(lockPath)) return skipLocked();
+    rmSync(lockPath, { force: true });
+    try {
+      acquire();
+    } catch {
+      return skipLocked();
+    }
+  }
+
+  const existingState = readStateFile(dir);
+  let env = envInput;
+  const context = {
+    workspace: existingState?.workspace ?? null,
+    commit: existingState?.commit ?? null,
+    documents: existingState?.documents && typeof existingState.documents === "object" ? existingState.documents : {},
+  };
+  try {
+    if (!env) env = loadEnv(root);
+    return await syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, context });
+  } catch (e) {
+    const when = new Date().toISOString();
+    const outcome = e?.skip ? "skipped" : "failed";
+    const reason = redact(String(e?.message ?? e), env?.apiKey ?? null);
+    const state = {
+      workspace: context.workspace,
+      commit: context.commit,
+      updated: existingState?.updated ?? null,
+      when,
+      trigger,
+      outcome,
+      reason,
+      documents: context.documents,
+    };
+    writeStateFile(dir, state);
+    appendSyncLog(dir, `${when} ${trigger} ${outcome === "skipped" ? "saltado" : "fallido"}: ${reason}`, env?.apiKey ?? null);
+    return { when, trigger, outcome, reason, workspace: context.workspace };
+  } finally {
+    rmSync(lockPath, { force: true });
+  }
+}
+
+export async function resetAll({ root, env: envInput = null, fetchFn = globalThis.fetch, exec = execFile } = {}) {
+  const env = envInput ?? loadEnv(root);
+  if (!env.exists || !env.apiKey) {
+    throw new SetupAnythingLlmError(`Falta ${API_KEY_VAR} en el .env: no se ha eliminado el workspace ni el estado.`, 2);
+  }
+  if (typeof fetchFn !== "function") throw new SetupAnythingLlmError("Este Node no trae fetch: usa Node 24 o superior.", 1);
+  const configured = env.url ? parseAnythingLlmUrl(env.url) : null;
+  const baseUrl = configured?.url ?? DEFAULT_URL;
+  const slug = await workspaceName({ root, exec });
+  const result = await requestJson(fetchFn, `${baseUrl}/api/v1/workspace/${encodeURIComponent(slug)}`, {
+    method: "DELETE",
+    headers: { Authorization: `Bearer ${env.apiKey}` },
+  });
+  if (result.status === null) {
+    throw new SetupAnythingLlmError(`No se pudo contactar con ${baseUrl}: se conserva el estado local para reintentar.`, 5);
+  }
+  if (result.status === 401 || result.status === 403) {
+    throw new SetupAnythingLlmError(`AnythingLLM no aceptó ${API_KEY_VAR} (HTTP ${result.status}): se conserva el estado local para reintentar.`, 5);
+  }
+  let workspaceResult;
+  if (result.status === 200 || result.status === 204) workspaceResult = "deleted";
+  else if (result.status === 400 || result.status === 404) workspaceResult = "missing";
+  else {
+    throw new SetupAnythingLlmError(`DELETE /v1/workspace/${slug} respondió HTTP ${result.status}: se conserva el estado local para reintentar.`, 5);
+  }
+  const dir = await gitDir(root, exec);
+  const statePath = join(dir, STATE_FILE);
+  const hadState = existsSync(statePath);
+  if (hadState) rmSync(statePath, { force: true });
+  return {
+    workspace: { name: slug, slug, result: workspaceResult },
+    state: { file: STATE_FILE, result: hadState ? "removed" : "missing" },
+  };
 }
 
 // --- detect ---
@@ -616,11 +1065,18 @@ export async function applyAll({
   if ((await envInGitignore(root, exec)) === false) {
     warnings.push(".env no está en .gitignore: añádelo antes de que nada suba al repositorio.");
   }
+  const hooks = await installGitHooks({ root, probe });
+  if (!hooks.ok) warnings.push(`No se instalaron los hooks de git: ${hooks.detail}`);
+  const syncEnv = urlChanged ? { ...env, url } : env;
+  const sync = await syncAll({ root, env: syncEnv, trigger: "apply", probe, fetchFn, exec });
+  if (sync.outcome !== "synced") warnings.push(`La carga inicial no se completó: ${sync.reason ?? sync.outcome}.`);
   return {
     container,
     url: { port: actualPort, url, changed: urlChanged, envFile: envUrl },
     workspace,
     auth: { ok: true },
+    hooks,
+    sync,
     warnings,
   };
 }
@@ -639,6 +1095,14 @@ export async function run(argv, { probe = defaultProbe, fetchFn = globalThis.fet
   const env = loadEnv(root);
   try {
     if (opts.command === "detect") return JSON.stringify(await detectAll({ root, env, probe, fetchFn, exec }), null, 2);
+    if (opts.command === "sync") {
+      const out = await syncAll({ root, env, trigger: opts.trigger, probe, fetchFn, exec });
+      return JSON.stringify(out, null, 2);
+    }
+    if (opts.command === "reset") {
+      const out = await resetAll({ root, env, fetchFn, exec });
+      return JSON.stringify(out, null, 2);
+    }
     const out = await applyAll({ root, env, probe, fetchFn, exec, platform, timeoutMs, sleep });
     return JSON.stringify(out, null, 2);
   } catch (e) {
