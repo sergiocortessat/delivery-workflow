@@ -599,12 +599,18 @@ export async function uploadDocument({ baseUrl, workspace, apiKey, fetchFn, rel,
   if (result.status === 401 || result.status === 403) {
     throw new SetupAnythingLlmError(`AnythingLLM no aceptó ${API_KEY_VAR} (HTTP ${result.status}).`, 5);
   }
+  const rejected = (reason) => {
+    const error = new SetupAnythingLlmError(`AnythingLLM rechazó el documento ${rel}: ${reason}.`, 5);
+    error.fileRejected = true;
+    error.reason = reason;
+    return error;
+  };
   if (result.status !== 200 && result.status !== 201) {
-    throw new SetupAnythingLlmError(`POST /v1/document/upload respondió HTTP ${result.status} al subir ${rel}.`, 5);
+    throw rejected(`HTTP ${result.status}${result.body?.success === false ? " (success: false)" : ""}`);
   }
-  if (result.body?.success === false) throw new SetupAnythingLlmError(`AnythingLLM rechazó el documento ${rel}.`, 5);
+  if (result.body?.success === false) throw rejected("success: false");
   const location = result.body?.documents?.[0]?.location ?? result.body?.document?.location ?? result.body?.location ?? null;
-  if (!location) throw new SetupAnythingLlmError(`AnythingLLM no devolvió location para ${rel}.`, 5);
+  if (!location) throw rejected("sin location");
   return location;
 }
 
@@ -736,11 +742,11 @@ async function syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, 
     context.documents = {};
     context.commit = existingState?.commit ?? null;
   }
+  const isFailedEntry = (entry) => Boolean(entry && typeof entry === "object" && typeof entry.failed === "string" && entry.failed);
+  const stateDocuments = existingState?.documents && typeof existingState.documents === "object" ? existingState.documents : {};
   const previousDocuments = rebuild
-    ? {}
-    : existingState?.documents && typeof existingState.documents === "object"
-      ? existingState.documents
-      : {};
+    ? Object.fromEntries(Object.entries(stateDocuments).filter(([, entry]) => isFailedEntry(entry)))
+    : stateDocuments;
   const existingEntries = rebuild ? [] : snapshot.documents;
 
   const currentRels = projectDocuments(root);
@@ -750,6 +756,10 @@ async function syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, 
   const deleted = [];
   for (const rel of currentRels) {
     const previous = previousDocuments[rel];
+    if (isFailedEntry(previous)) {
+      if (previous.hash !== currentHashes.get(rel)) updated.push(rel);
+      continue;
+    }
     if (!previous || typeof previous !== "object" || !previous.location) added.push(rel);
     else if (previous.hash !== currentHashes.get(rel)) updated.push(rel);
   }
@@ -763,6 +773,10 @@ async function syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, 
   const nextDocuments = {};
   for (const rel of currentRels) {
     const previous = previousDocuments[rel];
+    if (isFailedEntry(previous) && previous.hash === currentHashes.get(rel)) {
+      nextDocuments[rel] = { hash: currentHashes.get(rel), failed: previous.failed };
+      continue;
+    }
     if (previous && typeof previous === "object" && previous.location && !added.includes(rel) && !updated.includes(rel)) {
       nextDocuments[rel] = { hash: currentHashes.get(rel), location: previous.location };
     }
@@ -793,16 +807,26 @@ async function syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, 
     if (conflicts.size) {
       await removeDocumentLocations({ baseUrl, workspace: slug, apiKey: env.apiKey, fetchFn, locations: [...conflicts] });
     }
-    const location = await uploadDocument({
-      baseUrl,
-      workspace: slug,
-      apiKey: env.apiKey,
-      fetchFn,
-      rel,
-      content: readFileSync(join(root, rel)),
-    });
-    nextDocuments[rel] = { hash: currentHashes.get(rel), location };
+    try {
+      const location = await uploadDocument({
+        baseUrl,
+        workspace: slug,
+        apiKey: env.apiKey,
+        fetchFn,
+        rel,
+        content: readFileSync(join(root, rel)),
+      });
+      nextDocuments[rel] = { hash: currentHashes.get(rel), location };
+    } catch (e) {
+      if (!e?.fileRejected) throw e;
+      nextDocuments[rel] = { hash: currentHashes.get(rel), failed: e.reason ?? "rechazado" };
+    }
   }
+
+  const failedPaths = Object.keys(nextDocuments)
+    .filter((rel) => isFailedEntry(nextDocuments[rel]))
+    .sort();
+  const failed = { count: failedPaths.length, paths: failedPaths };
 
   const when = new Date().toISOString();
   const commit = await gitText(root, ["rev-parse", "HEAD"], exec);
@@ -817,13 +841,15 @@ async function syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, 
     outcome: "synced",
     files,
     paths,
+    failed,
     documents: nextDocuments,
   };
   writeStateFile(dir, state);
-  const detail = added.length || updated.length || deleted.length
+  const baseDetail = added.length || updated.length || deleted.length
     ? `sincronizado: añadidos ${added.length}${added.length ? ` (${added.join(", ")})` : ""}, actualizados ${updated.length}${updated.length ? ` (${updated.join(", ")})` : ""}, borrados ${deleted.length}${deleted.length ? ` (${deleted.join(", ")})` : ""}`
     : "sincronizado: sin cambios";
-  appendSyncLog(dir, `${when} ${trigger} ${detail}`, env.apiKey);
+  const failedDetail = failedPaths.length ? `, failed ${failedPaths.length} (${failedPaths.join(", ")})` : "";
+  appendSyncLog(dir, `${when} ${trigger} ${baseDetail}${failedDetail}`, env.apiKey);
   return {
     when,
     trigger,
@@ -831,6 +857,7 @@ async function syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, 
     workspace: slug,
     files,
     paths,
+    failed,
     documents: currentRels.length,
     commit,
   };
@@ -1012,6 +1039,9 @@ export async function detectAll({ root, env, probe = defaultProbe, fetchFn = glo
   }
 
   const last = await readSyncState(root, exec);
+  const failedCount = last && last.documents && typeof last.documents === "object"
+    ? Object.values(last.documents).filter((entry) => entry && typeof entry === "object" && typeof entry.failed === "string" && entry.failed).length
+    : 0;
   return {
     docker,
     container,
@@ -1020,7 +1050,7 @@ export async function detectAll({ root, env, probe = defaultProbe, fetchFn = glo
     auth,
     system,
     workspace,
-    sync: { last },
+    sync: { last, failed: failedCount },
   };
 }
 

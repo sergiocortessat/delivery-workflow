@@ -100,8 +100,9 @@ function fakeDocker({ daemon = true, container = null, occupied = {}, hooks = tr
 }
 
 // API de AnythingLLM doble: registra cada llamada, sirve las rutas del script y guarda subidas y borrados.
+// `reject` responde por ruta con un rechazo ({ status, body }) o lanza como si no hubiera red ({ down: true }).
 const json = (status, body) => ({ status, json: async () => body });
-function fakeApi({ slug = SLUG, auth = true, workspaceExists = false, documents = [], down = false, deleteStatus = null } = {}) {
+function fakeApi({ slug = SLUG, auth = true, workspaceExists = false, documents = [], down = false, deleteStatus = null, reject = {} } = {}) {
   const calls = [];
   const uploads = [];
   const embeddings = [];
@@ -124,6 +125,9 @@ function fakeApi({ slug = SLUG, auth = true, workspaceExists = false, documents 
         addToWorkspaces: form.get("addToWorkspaces"),
         metadata: JSON.parse(form.get("metadata")),
       });
+      const rejection = reject[decodeURIComponent(file.name)];
+      if (rejection?.down) throw new TypeError("fetch failed");
+      if (rejection) return json(rejection.status, rejection.body ?? {});
       return json(200, { documents: [{ location: `custom-documents/${file.name}.txt`, title: decodeURIComponent(file.name) }] });
     }
     if (path === "/api/v1/system/remove-documents") {
@@ -790,6 +794,138 @@ test("log_never_contains_api_key", async () => {
   assert.ok(!readFileSync(join(root, ".git", STATE_FILE), "utf8").includes(KEY), "el estado tampoco");
   // Y si un mensaje ajeno trajera la clave, sale tapada.
   assert.equal(redact(`Bearer ${KEY} rechazado`, KEY), "Bearer **** rechazado");
+});
+
+// --- Escenario de revisión: rechazos por fichero, reintento por hash y fallos globales ---
+
+test("sync_marks_rejected_file_and_continues_uploading_later_files", async () => {
+  const root = project({
+    env: `ANYTHINGLLM_API_KEY=${KEY}\n`,
+    gitignore: ".env\n",
+    remote: "git@github.com:venturars/delivery-workflow.git",
+    files: { "README.md": "# Demo\n", "docs/vacio.md": "", "docs/z.md": "# Zeta\n" },
+  });
+  // El estado conocía una versión anterior de docs/vacio.md: hay que quitarla del workspace aunque la subida falle.
+  writeState(root, {
+    workspace: SLUG,
+    commit: null,
+    documents: { "docs/vacio.md": { hash: "anterior", location: "custom-documents/vacio-viejo.txt" } },
+  });
+  const api = fakeApi({ workspaceExists: true, reject: { "docs/vacio.md": { status: 500, body: { success: false } } } });
+  const out = JSON.parse(await run(["sync", "--root", root], { fetchFn: api.fn }));
+  // El rechazo es solo de ese fichero: el resultado global sigue siendo synced (RF-01, RF-04).
+  assert.equal(out.outcome, "synced");
+  assert.deepEqual(out.failed, { count: 1, paths: ["docs/vacio.md"] });
+  // La cola no se corta: docs/z.md se sube aunque docs/vacio.md, antes en orden alfabético, haya fallado.
+  assert.deepEqual(api.uploads.map((u) => u.rel), ["README.md", "docs/vacio.md", "docs/z.md"]);
+  // La versión anterior de la ruta rechazada se quita del workspace (RF-01).
+  assert.ok(api.embeddings.includes("custom-documents/vacio-viejo.txt"), "la ruta anterior se quita del workspace");
+  assert.deepEqual(api.removed, api.embeddings, "y también se borra del sistema");
+  // El estado guarda el rechazo con su hash y su motivo; los demás quedan subidos con su location.
+  const state = readState(root);
+  assert.deepEqual(Object.keys(state.documents), ["README.md", "docs/vacio.md", "docs/z.md"]);
+  assert.equal(state.documents["docs/vacio.md"].hash, hash(root, "docs/vacio.md"));
+  assert.match(state.documents["docs/vacio.md"].failed, /HTTP 500/);
+  assert.ok(state.documents["README.md"].location.startsWith("custom-documents/README.md"));
+  assert.ok(state.documents["docs/z.md"].location.startsWith("custom-documents/docs%2Fz.md"));
+});
+
+test("sync_skips_same_failed_hash_and_retries_changed_content", async () => {
+  const root = project({
+    env: `ANYTHINGLLM_API_KEY=${KEY}\n`,
+    gitignore: ".env\n",
+    remote: "git@github.com:venturars/delivery-workflow.git",
+    files: { "README.md": "# Demo\n", "docs/vacio.md": "", "docs/z.md": "# Zeta\n" },
+  });
+  writeState(root, {
+    workspace: SLUG,
+    commit: null,
+    documents: {
+      "README.md": { hash: hash(root, "README.md"), location: "custom-documents/README.md.txt" },
+      "docs/vacio.md": { hash: hash(root, "docs/vacio.md"), failed: "HTTP 500" },
+      "docs/z.md": { hash: hash(root, "docs/z.md"), location: "custom-documents/docs%2Fz.md.txt" },
+    },
+  });
+  // Segunda sincronización sin cambios: el hash fallido no se reintenta y el resto está intacto (RF-02).
+  const api = fakeApi({ workspaceExists: true });
+  const first = JSON.parse(await run(["sync", "--root", root], { fetchFn: api.fn }));
+  assert.equal(first.outcome, "synced");
+  assert.deepEqual(api.uploads, [], "no llama a upload");
+  assert.deepEqual(first.failed, { count: 1, paths: ["docs/vacio.md"] }, "el rechazo sigue visible");
+  assert.match(readFileSync(join(root, ".git", LOG_FILE), "utf8"), /sincronizado: sin cambios, failed 1 \(docs\/vacio\.md\)/);
+  const kept = readState(root).documents["docs/vacio.md"];
+  assert.equal(kept.hash, hash(root, "docs/vacio.md"));
+  assert.match(kept.failed, /HTTP 500/);
+  // El contenido cambia y con él el hash: se reintenta la subida y el estado fallido se sustituye (RF-02).
+  writeFileSync(join(root, "docs/vacio.md"), "# Ahora tiene contenido\n");
+  const retryApi = fakeApi({ workspaceExists: true });
+  const second = JSON.parse(await run(["sync", "--root", root], { fetchFn: retryApi.fn }));
+  assert.equal(second.outcome, "synced");
+  assert.deepEqual(retryApi.uploads.map((u) => u.rel), ["docs/vacio.md"], "solo reintenta el fichero cambiado");
+  assert.deepEqual(second.failed, { count: 0, paths: [] });
+  const entry = readState(root).documents["docs/vacio.md"];
+  assert.equal("failed" in entry, false);
+  assert.equal(entry.hash, hash(root, "docs/vacio.md"));
+  assert.ok(entry.location.startsWith("custom-documents/docs%2Fvacio.md"));
+});
+
+test("sync_stops_on_network_error_and_auth_statuses", async () => {
+  // Sin respuesta o con HTTP 401/403, toda la sincronización se interrumpe: no son rechazos por fichero (RF-03).
+  const cases = [
+    { name: "sin respuesta al subir", reject: { "README.md": { down: true } }, reason: /no responde/ },
+    { name: "HTTP 401 al subir", reject: { "README.md": { status: 401, body: {} } }, reason: /HTTP 401/ },
+    { name: "HTTP 403 al subir", reject: { "README.md": { status: 403, body: {} } }, reason: /HTTP 403/ },
+  ];
+  for (const c of cases) {
+    const root = project({
+      env: `ANYTHINGLLM_API_KEY=${KEY}\n`,
+      gitignore: ".env\n",
+      remote: "git@github.com:venturars/delivery-workflow.git",
+      files: { "README.md": "# Demo\n", "docs/z.md": "# Zeta\n" },
+    });
+    writeState(root, {
+      workspace: SLUG,
+      commit: null,
+      documents: { "README.md": { hash: "viejo", location: "custom-documents/readme-viejo.txt" } },
+    });
+    const api = fakeApi({ workspaceExists: true, reject: c.reject });
+    const out = JSON.parse(await run(["sync", "--root", root], { fetchFn: api.fn }));
+    assert.equal(out.outcome, "failed", c.name);
+    assert.match(out.reason, c.reason, c.name);
+    assert.equal(out.failed, undefined, `${c.name}: el error global no se presenta como rechazo por fichero`);
+    // La cola se corta: docs/z.md, después en orden alfabético, nunca se intenta.
+    assert.deepEqual(api.uploads.map((u) => u.rel), ["README.md"], `${c.name}: la cola se corta antes de docs/z.md`);
+    // El error no queda como fallo aislado: el estado conserva la entrada anterior y marca outcome failed.
+    const state = readState(root);
+    assert.equal(state.outcome, "failed", c.name);
+    assert.deepEqual(
+      state.documents,
+      { "README.md": { hash: "viejo", location: "custom-documents/readme-viejo.txt" } },
+      `${c.name}: sin failed por documento, lo pendiente queda para reintentar`,
+    );
+    assert.match(readFileSync(join(root, ".git", LOG_FILE), "utf8"), /fallido: /);
+  }
+});
+
+test("sync_reports_failed_count_and_paths_and_detect_counts_failed_files", async () => {
+  const root = project({
+    env: `ANYTHINGLLM_API_KEY=${KEY}\n`,
+    gitignore: ".env\n",
+    remote: "https://github.com/venturars/delivery-workflow.git",
+    files: { "README.md": "# Demo\n", "docs/vacio.md": "", "docs/z.md": "# Zeta\n" },
+  });
+  // Un 200 sin location también es un rechazo del fichero (CB-01) y no corta la cola (RF-01).
+  const api = fakeApi({ workspaceExists: true, reject: { "docs/vacio.md": { status: 200, body: { success: true, documents: [] } } } });
+  const out = JSON.parse(await run(["sync", "--root", root], { fetchFn: api.fn }));
+  assert.equal(out.outcome, "synced");
+  assert.deepEqual(out.failed, { count: 1, paths: ["docs/vacio.md"] });
+  assert.match(readFileSync(join(root, ".git", LOG_FILE), "utf8"), /failed 1 \(docs\/vacio\.md\)/);
+  // detect informa del recuento de ficheros en failed sin enseñar la clave (RF-04, RNF-03).
+  const docker = fakeDocker({ container: { status: "Up 2 hours", image: IMAGE, ports: "127.0.0.1:3001->3001/tcp" } });
+  const r = JSON.parse(await run(["detect", "--root", root], { probe: docker.fn, fetchFn: api.fn }));
+  assert.equal(r.sync.failed, 1, "detect cuenta los ficheros fallidos");
+  assert.equal(r.sync.last.failed.count, 1);
+  assert.ok(!JSON.stringify(r).includes(KEY), "la salida no lleva la clave");
 });
 
 // --- Escenario 8: Persistencia y reconstrucción ---
