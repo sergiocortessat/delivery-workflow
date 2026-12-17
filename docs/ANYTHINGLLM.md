@@ -4,9 +4,17 @@
 
 ## Proveedor y modelo
 
-Abre la interfaz web en `http://localhost:3001` —o en la dirección guardada en `ANYTHINGLLM_URL` si se eligió otro puerto— y configura allí el proveedor y el modelo que compartirán los workspaces. La skill requiere `ANYTHINGLLM_API_KEY`; genera la clave en AnythingLLM y escríbela en el `.env` local, sin compartirla en el chat. Puedes usar Anthropic, OpenAI, Groq, OpenRouter, opencode Zen, Ollama por API u Ollama local. Para opencode Zen, selecciona **Generic OpenAI** y usa el endpoint `https://opencode.ai/zen/v1`. Ollama local es la opción gratuita y ejecuta el modelo en tu máquina. El plan Go de opencode no se usa desde el chat como proveedor.
+Abre la interfaz web en `http://localhost:3001` —o en la dirección guardada en `ANYTHINGLLM_URL` si se eligió otro puerto— y configura allí el proveedor y el modelo que compartirán los workspaces. Al ejecutar `apply`, la skill documenta `ANYTHINGLLM_URL` y `ANYTHINGLLM_API_KEY` como variables comentadas y vacías en el `.env.example` del proyecto. La skill requiere `ANYTHINGLLM_API_KEY`; genera la clave en AnythingLLM y escríbela en el `.env` local, sin compartirla en el chat. Cualquier proveedor que ofrezca la interfaz vale; elige comprobando dónde procesa los datos y cuánto cuesta. Si los documentos no deben salir de tu máquina o prefieres coste cero, usa Ollama local, que ejecuta el modelo en tu máquina. Los endpoints compatibles con OpenAI se conectan con Generic OpenAI, la URL raíz de la API y la clave: así se conectan la consola de opencode — endpoint https://opencode.ai/inference/openai/v1; puedes usar el plan Go o por creditos— y Ollama Cloud, endpoint https://ollama.com/v1 y sus modelos :cloud; puede usar por plan o por creditos.
 
 Los embeddings usan el motor local incluido en AnythingLLM; no necesitan una API externa. La configuración del proveedor y del modelo se guarda en el servidor, no en cada workspace.
+
+## Modo de chat y búsqueda
+
+`apply` crea los workspaces nuevos en modo `chat` con 10 fragmentos de contexto. Para cambiar el modo o el número de fragmentos, abre el workspace en la interfaz, pulsa el engranaje y edita **Chat Settings**. Los workspaces existentes se reutilizan sin cambiar sus ajustes.
+
+La API de creación del workspace no permite configurar la preferencia de búsqueda. Para probar una recuperación más precisa, cambia manualmente **Search Preference** a **Accuracy Optimized** en los ajustes del workspace, bajo **Vector Database Settings**. Esta opción está disponible con LanceDB.
+
+El modo `query` es la alternativa estricta: responde solo con la información de los documentos y avisa cuando no encuentra información relevante. El modo `automatic` o el agente puede navegar por la web en vez de limitarse al workspace. Usa `query` cuando la respuesta tenga que basarse solo en los documentos cargados.
 
 ## Documentos sincronizados
 
