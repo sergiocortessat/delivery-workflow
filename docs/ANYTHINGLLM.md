@@ -17,6 +17,8 @@ Los embeddings usan el motor local incluido en AnythingLLM; no necesitan una API
 - Los manifiestos de proyecto reconocidos por `MANIFESTS` y conocidos por git; excluye los lockfiles.
 - Del paquete instalado en `apm_modules/venturars/delivery-workflow/`, `README.md`, `GLOSSARY.md`, los documentos `.md`, `.mdx` y `.rst` de `docs/`, y los ficheros `SKILL.md` y `*.agent.md`.
 
+Un rechazo del collector para un fichero no detiene la sincronización; por ejemplo, puede responder HTTP 500 al subir un `.md` vacío. `sync` guarda el hash del contenido y el motivo en el estado `failed`, no reintenta ese hash y vuelve a intentar la carga cuando cambia el contenido. El JSON y el log de `sync` muestran los ficheros rechazados, y `detect` muestra su recuento en `sync.failed`. `sync` compara por contenido, no por commit, así que al ejecutarse en la rama base también sube los cambios sin commit del working tree.
+
 No sincroniza código fuente ni `.env`. Los hooks `post-commit` y `post-merge` mantienen la documentación al día en la rama base si existe estado de sincronización. La ejecución de AnythingLLM es independiente de la de docs-rag.
 
 ## Persistencia
