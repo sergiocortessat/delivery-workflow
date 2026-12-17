@@ -28,6 +28,7 @@ import {
   projectDocuments,
   redact,
   run,
+  setEnvExample,
   setEnvUrl,
   slugifyWorkspace,
   uploadFilename,
@@ -99,7 +100,8 @@ function fakeDocker({ daemon = true, container = null, occupied = {}, hooks = tr
   return { fn, calls };
 }
 
-// API de AnythingLLM doble: registra cada llamada, sirve las rutas del script y guarda subidas y borrados.
+// API de AnythingLLM doble: registra cada llamada, sirve las rutas del script y guarda subidas, borrados
+// y el cuerpo de cada creación de workspace.
 // `reject` responde por ruta con un rechazo ({ status, body }) o lanza como si no hubiera red ({ down: true }).
 // `acceptedFileTypes` fija la respuesta del collector de documentos ({ status, body }); con `notReadyTimes`
 // las primeras N llamadas a esa ruta responden 503 y el resto la respuesta fijada (200 por defecto).
@@ -121,6 +123,7 @@ function fakeApi({
   const removed = [];
   const deletes = [];
   const accepted = [];
+  const creates = [];
   let acceptedCalls = 0;
   const fn = async (url, opts = {}) => {
     const method = String(opts?.method ?? "GET").toUpperCase();
@@ -163,7 +166,10 @@ function fakeApi({
       embeddings.push(...JSON.parse(String(opts.body)).deletes);
       return json(200, { success: true });
     }
-    if (path === "/api/v1/workspace/new") return json(201, { workspace: { name: slug, slug } });
+    if (path === "/api/v1/workspace/new") {
+      creates.push({ body: JSON.parse(String(opts.body)), auth: opts?.headers?.Authorization ?? null });
+      return json(201, { workspace: { name: slug, slug } });
+    }
     const ws = /^\/api\/v1\/workspace\/([^/]+)$/.exec(path);
     if (ws) {
       const target = decodeURIComponent(ws[1]);
@@ -178,7 +184,7 @@ function fakeApi({
     }
     throw new Error(`ruta inesperada: ${method} ${path}`);
   };
-  return { fn, calls, uploads, embeddings, removed, deletes, accepted };
+  return { fn, calls, uploads, embeddings, removed, deletes, accepted, creates };
 }
 
 // Repo con los hooks de verdad instalados y, opcionalmente, inventario de docs-rag y estado de sincronización.
@@ -1280,4 +1286,157 @@ test("apply_with_api_key_continues_to_workspace", async () => {
   assert.equal(r.hooks.ok, true);
   assert.equal(r.sync.outcome, "synced");
   assert.equal(readFileSync(join(root, ".env"), "utf8"), `ANYTHINGLLM_API_KEY=${KEY}\n`, "el .env queda como lo dejó la persona");
+});
+
+// --- Configuración inicial: plantilla de .env.example, ajustes del workspace, clave y reintento ---
+
+test("apply_documents_env_example_idempotently", async () => {
+  // La unidad de escritura: crea el fichero, conserva lo propio y no duplica (RF-01, CB-01).
+  const created = setEnvExample(null);
+  assert.equal(created.result, "created");
+  for (const name of [URL_VAR, API_KEY_VAR]) {
+    assert.match(created.text, new RegExp(`^# ${name}=$`, "m"), `${name} comentada y vacía`);
+    assert.doesNotMatch(created.text, new RegExp(`^${name}=`, "m"), `${name} no se declara activa`);
+  }
+  // La variable ya declarada, aunque sea activa, no se duplica: solo se añade la que falta.
+  const own = "# Config del proyecto\r\nANYTHINGLLM_URL=http://127.0.0.1:3001\r\nOTRA=se queda\r\n";
+  const partial = setEnvExample(own);
+  assert.equal(partial.result, "updated");
+  assert.ok(partial.text.startsWith(own), "las líneas previas quedan byte a byte, también con CRLF");
+  assert.doesNotMatch(partial.text, /^# ANYTHINGLLM_URL=$/m, "no añade la variable que ya está declarada");
+  assert.match(partial.text, /^# ANYTHINGLLM_API_KEY=$/m, "solo añade la que falta");
+  // Repetir la operación con todo documentado no cambia nada.
+  assert.deepEqual(setEnvExample(partial.text), { text: partial.text, result: "unchanged" });
+  // End to end: sin .env.example lo crea; con contenido propio lo conserva; al repetir, no añade nada.
+  const root = project({
+    env: `ANYTHINGLLM_API_KEY=${KEY}\n`,
+    gitignore: ".env\n",
+    remote: "https://github.com/venturars/delivery-workflow.git",
+    files: { "README.md": "# Demo\n" },
+  });
+  const first = JSON.parse(await run(["apply", "--root", root], { probe: fakeDocker().fn, fetchFn: fakeApi().fn, sleep: async () => {} }));
+  assert.deepEqual(first.envExample, { path: ".env.example", result: "created" });
+  const example = readFileSync(join(root, ".env.example"), "utf8");
+  assert.ok(!example.includes(KEY), "la plantilla no lleva valores (RNF-01)");
+  for (const name of [URL_VAR, API_KEY_VAR]) {
+    assert.equal(example.match(new RegExp(`^# ${name}=$`, "gm")).length, 1, `${name} documentada una sola vez`);
+    assert.doesNotMatch(example, new RegExp(`^${name}=`, "m"), `${name} no queda activa`);
+  }
+  assert.equal(readFileSync(join(root, ".env"), "utf8"), `ANYTHINGLLM_API_KEY=${KEY}\n`, "sin puerto alternativo el .env no cambia");
+  const plantilla = "# Plantilla propia\nDATABASE_URL=postgres://local\n";
+  const conContenido = project({
+    env: `ANYTHINGLLM_API_KEY=${KEY}\n`,
+    gitignore: ".env\n",
+    remote: "https://github.com/venturars/delivery-workflow.git",
+    files: { "README.md": "# Demo\n", ".env.example": plantilla },
+  });
+  const second = JSON.parse(await run(["apply", "--root", conContenido], { probe: fakeDocker().fn, fetchFn: fakeApi().fn, sleep: async () => {} }));
+  assert.equal(second.envExample.result, "updated");
+  const kept = readFileSync(join(conContenido, ".env.example"), "utf8");
+  assert.ok(kept.startsWith(plantilla), "el contenido propio se conserva");
+  const dockerUp = fakeDocker({ container: { status: "Up 2 hours", image: IMAGE, ports: "127.0.0.1:3001->3001/tcp" } });
+  const apiUp = fakeApi({ workspaceExists: true, documents: [] });
+  const third = JSON.parse(await run(["apply", "--root", conContenido], { probe: dockerUp.fn, fetchFn: apiUp.fn, sleep: async () => {} }));
+  assert.equal(third.envExample.result, "unchanged");
+  assert.equal(readFileSync(join(conContenido, ".env.example"), "utf8"), kept, "la repetición no añade ni altera nada");
+});
+
+test("apply_creates_configured_workspace_and_preserves_existing_settings", async () => {
+  const root = project({
+    env: `ANYTHINGLLM_API_KEY=${KEY}\n`,
+    gitignore: ".env\n",
+    remote: "https://github.com/venturars/delivery-workflow.git",
+    files: { "README.md": "# Demo\n" },
+  });
+  const docker = fakeDocker();
+  const api = fakeApi();
+  const out = await run(["apply", "--root", root], { probe: docker.fn, fetchFn: api.fn, sleep: async () => {} });
+  assert.ok(!out.includes(KEY), "la salida no lleva la clave");
+  const r = JSON.parse(out);
+  // El workspace nuevo se pide con el modo chat y 10 fragmentos (RF-02); el primer apply
+  // crea también al reconstruir el sync y toda creación lleva los mismos ajustes.
+  assert.equal(r.workspace.result, "created");
+  assert.ok(api.creates.length > 0, "se pide la creación del workspace");
+  for (const c of api.creates) {
+    assert.deepEqual(c.body, { name: SLUG, chatMode: "chat", topN: 10 }, "la creación pide el modo chat y 10 fragmentos");
+    assert.equal(c.auth, `Bearer ${KEY}`, "la creación se autentica con la clave del .env");
+  }
+  // El workspace ya existe: se reutiliza sin enviar ajustes ni tocar el contenedor (RF-02, RNF-02).
+  const dockerUp = fakeDocker({ container: { status: "Up 2 hours", image: IMAGE, ports: "127.0.0.1:3001->3001/tcp" } });
+  const apiUp = fakeApi({ workspaceExists: true, documents: [] });
+  const again = JSON.parse(await run(["apply", "--root", root], { probe: dockerUp.fn, fetchFn: apiUp.fn, sleep: async () => {} }));
+  assert.deepEqual([again.workspace.slug, again.workspace.result], [SLUG, "reused"]);
+  assert.equal(apiUp.creates.length, 0, "no vuelve a crear el workspace existente");
+  assert.ok(apiUp.calls.every((c) => c.method === "GET"), "el reuse no envía ninguna actualización de ajustes");
+  assert.ok(!dockerUp.calls.some((c) => ["run", "start", "rm"].includes(c.args[0])), "el contenedor no se toca");
+});
+
+test("apply_reports_missing_key_after_alternative_port", async () => {
+  // Sin .env y con el 3001 ocupado: apply elige 3002, crea .env con la URL y culpa de la clave, no del fichero (RF-03).
+  const root = project({ gitignore: ".env\n", remote: "https://github.com/venturars/delivery-workflow.git", files: { "README.md": "# Demo\n" } });
+  const docker = fakeDocker({ occupied: { 3001: "python" } });
+  const api = fakeApi();
+  await assert.rejects(
+    run(["apply", "--root", root], { probe: docker.fn, fetchFn: api.fn }),
+    (e) =>
+      e instanceof SetupAnythingLlmError && e.code === 2 &&
+      /Falta ANYTHINGLLM_API_KEY en el \.env/.test(e.message) &&
+      !/Falta \.env en la raíz/.test(e.message),
+  );
+  assert.equal(api.calls.length, 0, "sin clave no llama a la API");
+  assert.ok(docker.calls.find((c) => c.args[0] === "run").args.includes("127.0.0.1:3002:3001"), "el contenedor usa el puerto libre");
+  const envAfter = readFileSync(join(root, ".env"), "utf8");
+  assert.match(envAfter, /^ANYTHINGLLM_URL=http:\/\/127\.0\.0\.1:3002$/m, "el .env recién creado lleva la URL elegida");
+  assert.ok(!envAfter.includes(API_KEY_VAR), "la clave la escribe la persona, no apply (RNF-01)");
+  // Esa misma ejecución documenta el .env.example (RF-01).
+  assert.match(readFileSync(join(root, ".env.example"), "utf8"), /^# ANYTHINGLLM_API_KEY=$/m);
+  // Con .env propio sin clave: conserva sus líneas y sigue señalando la clave, no al fichero.
+  const conEnv = project({ env: "# propio\nOTRA=se queda\n", gitignore: ".env\n", remote: "https://github.com/venturars/delivery-workflow.git" });
+  await assert.rejects(
+    run(["apply", "--root", conEnv], { probe: fakeDocker({ occupied: { 3001: "python" } }).fn, fetchFn: fakeApi().fn }),
+    (e) => e instanceof SetupAnythingLlmError && e.code === 2 && /Falta ANYTHINGLLM_API_KEY en el \.env/.test(e.message),
+  );
+  assert.equal(
+    readFileSync(join(conEnv, ".env"), "utf8"),
+    "# propio\nOTRA=se queda\nANYTHINGLLM_URL=http://127.0.0.1:3002\n",
+    "el .env conserva sus líneas y gana solo la URL del puerto elegido",
+  );
+});
+
+test("apply_retry_failure_is_not_counted_as_updated", async () => {
+  const root = project({
+    env: `ANYTHINGLLM_API_KEY=${KEY}\n`,
+    gitignore: ".env\n",
+    remote: "https://github.com/venturars/delivery-workflow.git",
+    files: { "README.md": "# Demo\n", "docs/vacio.md": "" },
+  });
+  writeState(root, {
+    workspace: SLUG,
+    commit: null,
+    documents: {
+      "README.md": { hash: hash(root, "README.md"), location: "custom-documents/README.md.txt" },
+      "docs/vacio.md": { hash: hash(root, "docs/vacio.md"), failed: "HTTP 500" },
+    },
+  });
+  // apply reintenta el fichero en failed y el collector vuelve a rechazarlo (RF-04, CB-02).
+  const docker = fakeDocker({ container: { status: "Up 2 hours", image: IMAGE, ports: "127.0.0.1:3001->3001/tcp" } });
+  const api = fakeApi({ workspaceExists: true, reject: { "docs/vacio.md": { status: 500, body: { success: false } } } });
+  const out = await run(["apply", "--root", root], { probe: docker.fn, fetchFn: api.fn, sleep: async () => {} });
+  assert.ok(!out.includes(KEY), "la salida no lleva la clave");
+  const r = JSON.parse(out);
+  assert.equal(r.sync.outcome, "synced");
+  assert.deepEqual(api.uploads.map((u) => u.rel), ["docs/vacio.md"], "sí se reintenta la subida");
+  // El reintento rechazado no se cuenta ni se lista como actualizado en el JSON.
+  assert.deepEqual(r.sync.files, { added: 0, updated: 0, deleted: 0 });
+  assert.deepEqual(r.sync.paths, { added: [], updated: [], deleted: [] });
+  assert.deepEqual(r.sync.failed, { count: 1, paths: ["docs/vacio.md"] });
+  // El log usa los mismos recuentos: el fichero queda solo como failed.
+  const log = readFileSync(join(root, ".git", LOG_FILE), "utf8");
+  assert.match(log, /apply sincronizado: sin cambios, failed 1 \(docs\/vacio\.md\)/);
+  assert.doesNotMatch(log, /actualizados? 1/);
+  // El estado conserva el fallo con el hash vigente y el documento subido antes sigue intacto.
+  const state = readState(root);
+  assert.equal(state.documents["docs/vacio.md"].hash, hash(root, "docs/vacio.md"));
+  assert.match(state.documents["docs/vacio.md"].failed, /HTTP 500/);
+  assert.ok(state.documents["README.md"].location.startsWith("custom-documents/README.md"));
 });
