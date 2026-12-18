@@ -1288,6 +1288,41 @@ test("apply_with_api_key_continues_to_workspace", async () => {
   assert.equal(readFileSync(join(root, ".env"), "utf8"), `ANYTHINGLLM_API_KEY=${KEY}\n`, "el .env queda como lo dejó la persona");
 });
 
+test("apply_reloads_everything_when_it_creates_the_workspace", async () => {
+  // Estado al día de una vida anterior + workspace borrado (p. ej., volumen nuevo): apply crea el
+  // workspace vacío y la carga inicial es completa; el estado viejo describe un workspace que ya no está.
+  const root = project({
+    env: `ANYTHINGLLM_API_KEY=${KEY}\n`,
+    gitignore: ".env\n",
+    remote: "https://github.com/venturars/delivery-workflow.git",
+    files: { "README.md": "# Demo\n", "docs/guia.md": "# Guía\n" },
+  });
+  const docker = fakeDocker({ container: { status: "Up 2 hours", image: IMAGE, ports: "127.0.0.1:3001->3001/tcp" } });
+  // Primera vida: el workspace existe y queda estado al día.
+  const vida1 = fakeApi({ workspaceExists: true, documents: [] });
+  const out1 = JSON.parse(await run(["apply", "--root", root], { probe: docker.fn, fetchFn: vida1.fn, sleep: async () => {} }));
+  assert.equal(out1.workspace.result, "reused");
+  assert.deepEqual(out1.sync.paths.added.sort(), ["README.md", "docs/guia.md"], "la primera carga sube todo");
+  const state1 = JSON.parse(readFileSync(join(root, ".git", STATE_FILE), "utf8"));
+  assert.equal(Object.keys(state1.documents).length, 2, "queda estado con las dos rutas");
+  // Volumen borrado: el workspace ya no existe, apply lo crea y debe recargar aunque el estado diga «sincronizado».
+  const volumenNuevo = fakeApi({ workspaceExists: false });
+  const out2 = JSON.parse(await run(["apply", "--root", root], { probe: docker.fn, fetchFn: volumenNuevo.fn, sleep: async () => {} }));
+  assert.equal(out2.workspace.result, "created");
+  assert.equal(out2.sync.outcome, "synced");
+  assert.deepEqual(out2.sync.paths.added.sort(), ["README.md", "docs/guia.md"], "al crear el workspace recarga todo, no «sin cambios»");
+  assert.deepEqual(out2.sync.files.added, 2);
+  assert.equal(volumenNuevo.uploads.length, 2, "la API recibe las dos subidas");
+  // Workspace reusado: la comparación incremental sigue igual y no resube nada.
+  const state2 = JSON.parse(readFileSync(join(root, ".git", STATE_FILE), "utf8"));
+  const documents = Object.entries(state2.documents).map(([rel, entry]) => ({ docpath: entry.location, metadata: { docSource: rel } }));
+  const reuso = fakeApi({ workspaceExists: true, documents });
+  const out3 = JSON.parse(await run(["apply", "--root", root], { probe: docker.fn, fetchFn: reuso.fn, sleep: async () => {} }));
+  assert.equal(out3.workspace.result, "reused");
+  assert.deepEqual(out3.sync.files, { added: 0, updated: 0, deleted: 0 }, "un workspace reusado no fuerza la recarga");
+  assert.equal(reuso.uploads.length, 0, "no vuelve a subir lo que ya está");
+});
+
 // --- Configuración inicial: plantilla de .env.example, ajustes del workspace, clave y reintento ---
 
 test("apply_documents_env_example_idempotently", async () => {

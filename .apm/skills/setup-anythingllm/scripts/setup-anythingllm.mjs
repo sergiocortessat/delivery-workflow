@@ -783,7 +783,7 @@ function appendSyncLog(dir, line, secret) {
   appendFileSync(join(dir, LOG_FILE), `${redact(line, secret)}\n`);
 }
 
-async function syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, context, retryFailed = false }) {
+async function syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, context, retryFailed = false, forceRebuild = false }) {
   if (!env.exists || !env.apiKey) {
     const error = new SetupAnythingLlmError(`Falta ${API_KEY_VAR} en el .env: no se ha sincronizado nada.`, 2);
     error.skip = true;
@@ -797,10 +797,13 @@ async function syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, 
   context.workspace = slug;
 
   const snapshot = await fetchWorkspaceSnapshot({ baseUrl, slug, apiKey: env.apiKey, fetchFn });
-  let rebuild = false;
+  // Un workspace recién creado por apply está vacío aunque exista estado local: recarga completa.
+  let rebuild = forceRebuild;
   if (!snapshot.exists) {
     await ensureWorkspace({ baseUrl, slug, apiKey: env.apiKey, fetchFn });
     rebuild = true;
+  }
+  if (rebuild) {
     context.documents = {};
     context.commit = existingState?.commit ?? null;
   }
@@ -939,6 +942,7 @@ export async function syncAll({
   fetchFn = globalThis.fetch,
   exec = execFile,
   retryFailed = false,
+  forceRebuild = false,
 } = {}) {
   const dir = await gitDir(root, exec);
   mkdirSync(dir, { recursive: true });
@@ -971,7 +975,7 @@ export async function syncAll({
   };
   try {
     if (!env) env = loadEnv(root);
-    return await syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, context, retryFailed });
+    return await syncRun({ root, env, trigger, fetchFn, exec, dir, existingState, context, retryFailed, forceRebuild });
   } catch (e) {
     const when = new Date().toISOString();
     const outcome = e?.skip ? "skipped" : "failed";
@@ -1193,7 +1197,7 @@ export async function applyAll({
     sync = { outcome: "skipped", reason, workspace: slug };
   } else {
     const syncEnv = urlChanged ? { ...effectiveEnv, url } : effectiveEnv;
-    sync = await syncAll({ root, env: syncEnv, trigger: "apply", probe, fetchFn, exec, retryFailed: true });
+    sync = await syncAll({ root, env: syncEnv, trigger: "apply", probe, fetchFn, exec, retryFailed: true, forceRebuild: workspace.result === "created" });
     if (sync.outcome !== "synced") warnings.push(`La carga inicial no se completó: ${sync.reason ?? sync.outcome}.`);
   }
   return {
