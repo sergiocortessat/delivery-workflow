@@ -22,7 +22,8 @@ export class SetupAnythingLlmError extends Error {
 export const CONTAINER_NAME = "anythingllm";
 export const VOLUME_NAME = "anythingllm";
 export const IMAGE = "mintplexlabs/anythingllm:1.21.0";
-export const DEFAULT_PORT = 3001;
+// 2556 = A-L-L-M en el teclado telefónico. El 3001 es el puerto por defecto de la app Desktop de AnythingLLM.
+export const DEFAULT_PORT = 2556;
 export const DEFAULT_URL = `http://127.0.0.1:${DEFAULT_PORT}`;
 export const API_KEY_VAR = "ANYTHINGLLM_API_KEY";
 export const URL_VAR = "ANYTHINGLLM_URL";
@@ -46,7 +47,7 @@ export const ENTRYPOINT_WRAPPER =
 export const USAGE = [
   "Uso: setup-anythingllm.mjs <detect|apply|sync|reset> [opciones]",
   `  detect   Estado de Docker, contenedor ${CONTAINER_NAME}, puerto, .env, GET /v1/auth, workspace y última sincronización (JSON). No escribe.`,
-  "  apply    Arranca o crea el contenedor fijado, crea o reutiliza el workspace, instala los hooks e hace la carga inicial; si elige otro puerto, escribe solo ANYTHINGLLM_URL.",
+  "  apply    Arranca o crea el contenedor fijado, crea o reutiliza el workspace, instala los hooks e hace la carga inicial; escribe o actualiza solo la línea ANYTHINGLLM_URL.",
   "  sync     Sube solo documentos nuevos o modificados y quita los antiguos o borrados del workspace. Sale con 0 también si AnythingLLM no responde.",
   "  reset    Elimina el workspace del proyecto y su estado de sincronización, sin tocar contenedor, volumen ni workspaces ajenos.",
   "Opciones: --root RUTA  --trigger MOTIVO (sync)",
@@ -1151,8 +1152,9 @@ export async function applyAll({
   const container = await ensureContainer({ port: picked.port, probe, recreate: picked.recreate, platform });
   const actualPort = container.port ?? picked.port;
   const url = urlForPort(actualPort);
-  const urlChanged = configured ? actualPort !== configuredPort : actualPort !== DEFAULT_PORT;
-  const envUrl = urlChanged ? writeEnvUrl(root, url) : { path: ".env", result: "unchanged" };
+  // La URL se escribe siempre: el .env dice dónde está el AnythingLLM del proyecto.
+  const envUrl = writeEnvUrl(root, url);
+  const urlChanged = envUrl.result !== "unchanged";
   const envExample = writeEnvExample(root);
   // El aviso de clave ausente usa el .env efectivo tras escribir la URL, que puede acabar de crearse.
   const effectiveEnv = envUrl.result === "unchanged" ? env : loadEnv(root);
@@ -1196,7 +1198,8 @@ export async function applyAll({
     warnings.push(`${reason} No se ha iniciado la carga inicial; repite apply cuando el collector esté disponible.`);
     sync = { outcome: "skipped", reason, workspace: slug };
   } else {
-    const syncEnv = urlChanged ? { ...effectiveEnv, url } : effectiveEnv;
+    // effectiveEnv se lee tras escribir la URL: su .url ya es la URL real del contenedor.
+    const syncEnv = effectiveEnv;
     sync = await syncAll({ root, env: syncEnv, trigger: "apply", probe, fetchFn, exec, retryFailed: true, forceRebuild: workspace.result === "created" });
     if (sync.outcome !== "synced") warnings.push(`La carga inicial no se completó: ${sync.reason ?? sync.outcome}.`);
   }
