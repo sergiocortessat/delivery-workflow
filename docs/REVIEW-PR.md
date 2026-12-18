@@ -23,7 +23,7 @@ En Codex es `$review-pr`. También puedes pedirla a [`/delivery-workflow`](../RE
 
 ## Checks
 
-La revisión empieza por los checks: los de GitHub Actions o los del pipeline de GitLab. Si alguien sube cambios antes de que empiecen los agentes, vuelve a leerlos.
+La revisión empieza por los checks: los de GitHub Actions o los del pipeline de GitLab. Si alguien sube cambios antes de que empiecen los agentes, vuelve a leerlos. Cuando los checks y las comprobaciones locales permiten seguir, `review-pr` consulta SonarQube local antes de lanzar los agentes. Si encuentra problemas graves en líneas añadidas, muestra la lista y para; solo sigue si lo pides, y publicar una advertencia en la pull request de otra persona requiere confirmación. Sin graves, pasa hasta 30 problemas restantes a los encargos de los agentes. Si SonarQube no está disponible, informa del motivo y continúa.
 
 | Estado | Qué pasa |
 |---|---|
@@ -32,7 +32,7 @@ La revisión empieza por los checks: los de GitHub Actions o los del pipeline de
 | GitLab está parado en un paso manual | No rechaza: nombra el paso, pide lanzarlo y para. |
 | Alguno cancelado y ninguno fallido | No rechaza: nombra los cancelados, pide relanzarlos y para. |
 | Ninguno ha terminado bien | Lo dice y para. En algunos proyectos los checks no corren en draft. |
-| En GitHub, el proyecto no tiene workflows activos | Lo dice y sigue con la revisión. Un workflow desactivado no cuenta como activo, ni uno dinámico de GitHub que no vive en `.github/workflows/`, como CodeQL o Dependabot. Los checks de otras apps, como los de seguridad, no deciden. |
+| En GitHub, el proyecto no tiene workflows activos | Dice `sin checks que decidan`. Si el `HEAD` local es el commit de la pull request, ejecuta antes de los revisores el script de comprobaciones de `delivery-workflow`: con `fail`, nombra el comando que falló y corta como con los checks en rojo, sin lanzar agentes; si no, sigue con la revisión. En otro commit, dice «sin CI y sin comprobación local» y sigue con la revisión. Un workflow desactivado no cuenta como activo, ni uno dinámico de GitHub que no vive en `.github/workflows/`, como CodeQL o Dependabot. Los checks de otras apps, como los de seguridad, no deciden. |
 | En verde | Sigue con la revisión. |
 
 ## Los tres agentes
@@ -57,7 +57,7 @@ Cada revisión lanza tres agentes, así que consume más que una con uno solo.
 
 Si los dos que revisan no tienen modelo, o tienen el mismo, la revisión lo dice, recomienda `/configure-models` y pregunta si sigue con uno solo. Con tu sí, revisa `pr-reviewer`, no se lanza `pr-judge`, los puntos se leen del fichero de `pr-reviewer` y el resultado indica que fue con un solo modelo.
 
-La comprobación compara los nombres escritos en los agentes. No puede saber qué modelo usa la herramienta al lanzarlos: dos nombres distintos pueden ser el mismo modelo, y Cursor usa el del chat sin avisar si no reconoce un nombre ([Notas por herramienta](MODELS.md#notas-por-herramienta)).
+La comprobación compara los nombres escritos en los agentes. No puede saber qué modelo usa la herramienta al lanzarlos: dos nombres distintos pueden ser el mismo modelo, y Cursor usa el del chat sin avisar si no reconoce un nombre ([Cómo se recomienda](MODELS.md#cómo-se-recomienda)).
 
 ## Resultado y decisión
 
